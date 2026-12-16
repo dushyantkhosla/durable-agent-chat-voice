@@ -1,0 +1,9 @@
+.env
+app/node_modules
+app/.svelte-kit
+app/build
+workspace/artifacts/*
+!workspace/artifacts/.gitkeep
+*.log
+.DS_Store
+app/.dev-data

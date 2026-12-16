@@ -1,0 +1,12 @@
+**/.git
+**/.gitignore
+**/node_modules
+app/.svelte-kit
+app/build
+app/.env
+.env
+workspace/artifacts/*
+!workspace/artifacts/.gitkeep
+*.log
+# Standalone sibling service with its own Docker build context.
+voice-gateway

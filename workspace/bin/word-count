@@ -1,0 +1,8 @@
+#!/bin/sh
+# Example executable on PATH: count words in files or stdin.
+set -eu
+if [ "$#" -gt 0 ]; then
+  wc -w -- "$@"
+else
+  wc -w
+fi

@@ -1,0 +1,11 @@
+# Gateway-only development / mock UI override. Publishes the standalone
+# voice-gateway page on loopback: http://127.0.0.1:${VOICE_GATEWAY_PORT:-8000}
+#
+#   docker compose -f compose.yaml -f compose.standalone.yaml up -d --build
+#
+# In the normal integrated setup (root compose + this compose.yaml) the PWA at
+# http://127.0.0.1:3000 is the only UI and no gateway port is published.
+services:
+  voice-gateway:
+    ports:
+      - "127.0.0.1:${VOICE_GATEWAY_PORT:-8000}:8000"

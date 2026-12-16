@@ -1,0 +1,17 @@
+# Single user-facing origin for the PWA and the voice transport.
+# /voice is both a PWA page (GET, served by the agent) and the speech gateway
+# WebSocket (Upgrade: websocket, proxied to voice-gateway). Everything else is
+# the Pi Durable app (including its memory, artifacts, auth, and SSE sync).
+:3000 {
+	@voice_ws {
+		path /voice
+		header_regexp Upgrade (?i)^websocket$
+	}
+	handle @voice_ws {
+		reverse_proxy voice-gateway:8000
+	}
+
+	handle {
+		reverse_proxy agent:3000
+	}
+}

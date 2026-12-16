@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import json
+
+import numpy as np
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from voice_gateway.audio_vad import FRAME_SAMPLES, FakeVad, float32_to_pcm16le
+from voice_gateway.config import Settings
+from voice_gateway.mock_agent import MockAgentBridge
+from voice_gateway.server import create_app
+from voice_gateway.session import VOICE_TURN_PREFIX
+from voice_gateway.stt import FakeSTTEngine
+from voice_gateway.tts import FakeTTSEngine
+
+
+def make_app(*, transcripts: list[str] | None = None, tool_delay: float = 0.0):
+    settings = Settings(
+        mock_agent=True,
+        pi_durable_url="http://unused",
+        slow_cue_enabled=False,
+        vad_min_speech_ms=64,
+        vad_min_silence_ms=96,
+        vad_pre_roll_ms=32,
+    )
+    bridge = MockAgentBridge(tool_delay=tool_delay, delta_delay=0.001)
+    app = create_app(
+        settings,
+        bridge=bridge,
+        stt=FakeSTTEngine(transcripts=transcripts or []),
+        tts=FakeTTSEngine(),
+        vad_factory=lambda: FakeVad(threshold=0.02),
+    )
+    return app, bridge
+
+
+def ws_receive_json(ws) -> dict:
+    data = ws.receive()
+    if data.get("text") is not None:
+        return json.loads(data["text"])
+    raise AssertionError(f"expected JSON frame, got {data}")
+
+
+def collect_until(ws, predicate, *, limit: int = 300) -> list[dict]:
+    frames: list[dict] = []
+    for _ in range(limit):
+        data = ws.receive()
+        if data.get("type") == "websocket.close":
+            break
+        if data.get("bytes") is not None:
+            frames.append({"type": "_binary", "size": len(data["bytes"])})
+        elif data.get("text") is not None:
+            frames.append(json.loads(data["text"]))
+        if predicate(frames):
+            return frames
+    raise AssertionError(f"condition not reached; last frames: {frames[-8:]}")
+
+
+def loud_frames(count: int) -> bytes:
+    return float32_to_pcm16le(np.full(FRAME_SAMPLES, 0.3, dtype=np.float32)) * count
+
+
+def silence_frames(count: int) -> bytes:
+    return b"\x00\x00" * FRAME_SAMPLES * count
+
+
+def test_health_config_and_conversation_endpoints() -> None:
+    app, bridge = make_app()
+    with TestClient(app) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        body = health.json()
+        assert body["status"] == "ok" and body["mock_agent"] is True and body["agent_ok"] is True
+        assert body["engines"]["stt"]["engine"] == "fake-stt"
+        config = client.get("/api/config").json()
+        assert config["sample_rates"] == {"input": 16000, "output": 24000}
+        assert config["barge_in_mode"] == "interrupt"
+        created = client.post("/api/conversations")
+        assert created.status_code == 201 and created.json()["id"] == 1
+        listed = client.get("/api/conversations").json()["conversations"]
+        assert len(listed) == 1 and listed[0]["id"] == 1
+
+
+def test_index_page_is_served() -> None:
+    app, _ = make_app()
+    with TestClient(app) as client:
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "text/html" in page.headers["content-type"]
+        assert "Voice Gateway" in page.text
+        for asset in ("/static/app.js", "/static/styles.css", "/static/pcm-worklet.js"):
+            assert client.get(asset).status_code == 200, asset
+
+
+def test_websocket_voice_loop_round_trip() -> None:
+    app, bridge = make_app(transcripts=["Hello from the browser."])
+    with TestClient(app) as client:
+        client.post("/api/conversations")
+        with client.websocket_connect("/voice?conversation_id=1") as ws:
+            session = ws_receive_json(ws)
+            sync = ws_receive_json(ws)
+            assert session["type"] == "session" and session["conversation_id"] == 1
+            assert sync["type"] == "sync" and sync["messages"] == []
+
+            ws.send_text(json.dumps({"type": "listen_start", "mode": "ptt"}))
+            ws.send_bytes(loud_frames(2) + silence_frames(4))
+            ws.send_text(json.dumps({"type": "listen_stop"}))
+
+            frames = collect_until(
+                ws,
+                lambda fs: any(f.get("type") == "audio_end" for f in fs)
+                and any(f.get("type") == "transcript" and not f.get("active") and len(f.get("messages", [])) == 2 for f in fs),
+            )
+            types = [f.get("type") for f in frames]
+            assert "vad" in types and "user_transcript" in types
+            assert "audio_start" in types and "_binary" in types and "audio_end" in types
+            final = [f for f in frames if f.get("type") == "transcript"][-1]
+            assert final["messages"][0]["text"] == f"{VOICE_TURN_PREFIX}Hello from the browser."
+            assert final["messages"][1]["role"] == "assistant"
+            assert final["messages"][1]["text"].startswith("I heard you say:")
+            # The browser reports playback drained whenever its queue empties.
+            # While TTS is still streaming that can happen between segments, so
+            # keep acknowledging each completed segment until the server goes idle.
+            generation = next(f for f in frames if f.get("type") == "audio_start")["generation"]
+            saw_idle = False
+            for _ in range(500):
+                data = ws.receive()
+                if data.get("bytes") is not None:
+                    continue
+                frame = json.loads(data["text"])
+                if frame.get("type") == "audio_end":
+                    ws.send_text(json.dumps({"type": "playback_drained", "generation": frame["generation"]}))
+                if frame.get("type") == "state" and frame.get("state") == "idle":
+                    saw_idle = True
+                    break
+            assert saw_idle
+            assert generation == 0
+
+
+def test_websocket_text_loop_never_sends_audio() -> None:
+    app, _ = make_app()
+    with TestClient(app) as client:
+        client.post("/api/conversations")
+        with client.websocket_connect("/voice?conversation_id=1") as ws:
+            assert ws_receive_json(ws)["type"] == "session"
+            assert ws_receive_json(ws)["type"] == "sync"
+            ws.send_text(json.dumps({"type": "text", "text": "My name is Dara and I live in Lisbon."}))
+            collect_until(
+                ws,
+                lambda fs: any(f.get("type") == "transcript" and not f.get("active") and len(f.get("messages", [])) == 2 for f in fs),
+            )
+            ws.send_text(json.dumps({"type": "text", "text": "Where do I live?"}))
+            frames = collect_until(
+                ws,
+                lambda fs: any(f.get("type") == "transcript" and not f.get("active") and len(f.get("messages", [])) == 4 for f in fs),
+            )
+            final = [f for f in frames if f.get("type") == "transcript"][-1]
+            assert final["messages"][3]["text"] == "You live in Lisbon."
+            assert not any(f.get("type") == "audio_start" for f in frames)
+
+
+def test_second_connection_to_same_conversation_is_rejected() -> None:
+    app, _ = make_app()
+    with TestClient(app) as client:
+        client.post("/api/conversations")
+        with client.websocket_connect("/voice?conversation_id=1") as first:
+            assert ws_receive_json(first)["type"] == "session"
+            assert ws_receive_json(first)["type"] == "sync"
+            with client.websocket_connect("/voice?conversation_id=1") as second:
+                error = ws_receive_json(second)
+                assert error["type"] == "error" and error["code"] == "conversation_in_use"
+                try:
+                    second.receive()
+                except WebSocketDisconnect as exc:
+                    assert exc.code == 4409
+
+
+def test_unknown_conversation_is_rejected_cleanly() -> None:
+    app, _ = make_app()
+    with TestClient(app) as client:
+        with client.websocket_connect("/voice?conversation_id=999") as ws:
+            error = ws_receive_json(ws)
+            assert error["type"] == "error" and error["code"] == "conversation_not_found"
+            try:
+                ws.receive()
+            except WebSocketDisconnect as exc:
+                assert exc.code == 4404
+
+
+def test_websocket_without_conversation_id_creates_one() -> None:
+    app, bridge = make_app()
+    with TestClient(app) as client:
+        with client.websocket_connect("/voice") as ws:
+            session = ws_receive_json(ws)
+            sync = ws_receive_json(ws)
+            assert session["type"] == "session" and session["conversation_id"] == 1
+            assert sync["messages"] == []
+        assert len(client.get("/api/conversations").json()["conversations"]) == 1

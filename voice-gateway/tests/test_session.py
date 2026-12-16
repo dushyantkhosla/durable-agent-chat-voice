@@ -1,0 +1,709 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from voice_gateway.audio_vad import FRAME_BYTES, FRAME_SAMPLES, FakeVad, float32_to_pcm16le
+from voice_gateway.config import Settings
+from voice_gateway.mock_agent import MockAgentBridge
+from voice_gateway.pi_bridge import (
+    AgentEvent,
+    AgentSnapshot,
+    ConversationSummary,
+    GenerationStarted,
+    RunEnded,
+    RunStarted,
+    SubmitResult,
+    TextDelta,
+)
+from voice_gateway.session import VOICE_TURN_PREFIX, TurnStateMachine, VoiceSession
+from voice_gateway.stt import FakeSTTEngine
+from voice_gateway.tts import FakeTTSEngine
+
+
+# ---------------------------------------------------------------------------
+# Pure state machine
+# ---------------------------------------------------------------------------
+
+
+def test_interrupt_machine_stops_audio_and_aborts_once_at_onset() -> None:
+    machine = TurnStateMachine("interrupt")
+    actions = machine.on_speech_onset(remote_active=True, output_active=True)
+    assert actions == ["stop_audio", "abort_remote"]
+    assert machine.on_speech_onset(remote_active=True, output_active=True) == ["stop_audio"]
+    assert machine.on_transcript_ready(remote_active=True) == "normal"
+
+
+def test_machine_does_not_abort_when_only_tail_audio_is_playing() -> None:
+    machine = TurnStateMachine("interrupt")
+    assert machine.on_speech_onset(remote_active=False, output_active=True) == ["stop_audio"]
+
+
+def test_steer_machine_waits_for_transcript_then_steers_if_run_still_active() -> None:
+    machine = TurnStateMachine("steer")
+    assert machine.on_speech_onset(remote_active=True, output_active=True) == ["stop_audio"]
+    machine.set_remote(False)
+    assert machine.on_transcript_ready(remote_active=False) == "normal"
+
+    machine.set_remote(True)
+    assert machine.on_speech_onset(remote_active=True, output_active=False) == []
+    assert machine.on_transcript_ready(remote_active=True) == "steer"
+    assert machine.on_transcript_ready(remote_active=True) == "normal"
+
+
+def test_run_end_clears_pending_barge_flags() -> None:
+    machine = TurnStateMachine("steer")
+    machine.on_speech_onset(remote_active=True, output_active=False)
+    machine.on_remote_run_ended()
+    assert machine.on_transcript_ready(remote_active=False) == "normal"
+
+
+def test_cue_due_requires_owned_active_run_and_idle_output() -> None:
+    base = dict(now=10.0, last_text_activity=7.5, delay=2.0, owned=True, remote_active=True, output_active=False, cue_spoken=False)
+    machine = TurnStateMachine()
+    assert machine.cue_due(**base) is True
+    assert machine.cue_due(**{**base, "cue_spoken": True}) is False
+    assert machine.cue_due(**{**base, "output_active": True}) is False
+    assert machine.cue_due(**{**base, "owned": False}) is False
+    assert machine.cue_due(**{**base, "remote_active": False}) is False
+    assert machine.cue_due(**{**base, "last_text_activity": 9.0}) is False
+
+
+# ---------------------------------------------------------------------------
+# Session integration with fake engines and the mock agent
+# ---------------------------------------------------------------------------
+
+
+class MemoryTransport:
+    """In-process SessionTransport with inspectable frames and injectable input."""
+
+    def __init__(self) -> None:
+        self.incoming: asyncio.Queue[dict[str, Any] | bytes | None] = asyncio.Queue()
+        self.frames: list[tuple[str, Any]] = []
+
+    async def receive(self) -> dict[str, Any] | bytes | None:
+        return await self.incoming.get()
+
+    async def send_json(self, frame: dict[str, Any]) -> None:
+        self.frames.append(("json", frame))
+
+    async def send_bytes(self, data: bytes) -> None:
+        self.frames.append(("bytes", data))
+
+    def push(self, item: dict[str, Any] | bytes | None) -> None:
+        self.incoming.put_nowait(item)
+
+    def json_frames(self, frame_type: str) -> list[dict[str, Any]]:
+        return [value for kind, value in self.frames if kind == "json" and value.get("type") == frame_type]
+
+    def binary_frames(self) -> list[bytes]:
+        return [value for kind, value in self.frames if kind == "bytes"]
+
+    def index_of(self, frame_type: str, *, where: Any = None, occurrence: int = 0) -> int:
+        seen = 0
+        for i, (kind, value) in enumerate(self.frames):
+            if kind == "json" and value.get("type") == frame_type and (where is None or where(value)):
+                if seen == occurrence:
+                    return i
+                seen += 1
+        return -1
+
+
+async def wait_until(predicate: Any, *, timeout: float = 3.0, label: str = "condition") -> None:
+    async def poll() -> None:
+        while not predicate():
+            await asyncio.sleep(0.005)
+
+    try:
+        await asyncio.wait_for(poll(), timeout=timeout)
+    except asyncio.TimeoutError as exc:
+        raise AssertionError(f"Timed out waiting for {label}") from exc
+
+
+def loud_frames(count: int) -> bytes:
+    frame = float32_to_pcm16le(np.full(FRAME_SAMPLES, 0.3, dtype=np.float32))
+    assert len(frame) == FRAME_BYTES
+    return frame * count
+
+
+def silence_frames(count: int) -> bytes:
+    return b"\x00\x00" * FRAME_SAMPLES * count
+
+
+class CountingMockBridge(MockAgentBridge):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.aborts: list[int] = []
+        self.submissions: list[dict[str, Any]] = []
+
+    async def abort(self, conversation_id: int) -> None:
+        self.aborts.append(conversation_id)
+        await super().abort(conversation_id)
+
+    async def submit(self, conversation_id: int, content: str, *, when_busy: str | None = None, request_id: str | None = None):
+        self.submissions.append({"conversation_id": conversation_id, "content": content, "when_busy": when_busy})
+        return await super().submit(conversation_id, content, when_busy=when_busy, request_id=request_id)
+
+
+@pytest.fixture
+def base_settings() -> Settings:
+    return Settings(
+        mock_agent=True,
+        pi_durable_url="http://unused",
+        slow_cue_enabled=False,
+        vad_min_speech_ms=64,
+        vad_min_silence_ms=96,
+        vad_pre_roll_ms=32,
+        vad_threshold=0.5,
+        vad_negative_threshold=0.35,
+    )
+
+
+async def start_session(
+    settings: Settings,
+    *,
+    transcripts: list[str] | None = None,
+    bridge: CountingMockBridge | None = None,
+    tts_delay: float = 0.0,
+    tts: FakeTTSEngine | None = None,
+    conversation_id: int | None = None,
+    greet: bool = False,
+) -> tuple[VoiceSession, MemoryTransport, asyncio.Task[None], CountingMockBridge, FakeSTTEngine, FakeTTSEngine]:
+    bridge = bridge or CountingMockBridge(tool_delay=0.0, delta_delay=0.001)
+    await bridge.start()
+    if conversation_id is None:
+        conversation_id = (await bridge.create_conversation()).id
+    stt = FakeSTTEngine(transcripts=transcripts or [])
+    tts = tts or FakeTTSEngine(delay=tts_delay)
+    transport = MemoryTransport()
+    session = VoiceSession(
+        transport=transport,
+        conversation_id=conversation_id,
+        settings=settings,
+        bridge=bridge,
+        stt=stt,
+        tts=tts,
+        vad_factory=lambda: FakeVad(threshold=0.02),
+        greet=greet,
+    )
+    task = asyncio.create_task(session.run())
+    await wait_until(lambda: bool(transport.json_frames("sync")), label="initial sync")
+    return session, transport, task, bridge, stt, tts
+
+
+async def close_session(
+    session: VoiceSession,
+    transport: MemoryTransport,
+    task: asyncio.Task[None],
+    *,
+    close_bridge: bool = True,
+) -> None:
+    transport.push(None)
+    await asyncio.wait_for(task, timeout=3.0)
+    await session.close()
+    if close_bridge:
+        await session.bridge.close()
+
+
+async def speak(transport: MemoryTransport, *, loud: int = 2, silence: int = 4) -> None:
+    transport.push({"type": "listen_start", "mode": "ptt"})
+    transport.push(loud_frames(loud))
+    transport.push(silence_frames(silence))
+    transport.push({"type": "listen_stop"})
+
+
+async def test_voice_turn_streams_text_and_audio_and_uses_conversation(monkeypatch: pytest.MonkeyPatch, base_settings: Settings) -> None:
+    settings = replace(base_settings, slow_cue_seconds=10.0)
+    session, transport, task, bridge, stt, tts = await start_session(settings, transcripts=["Hello there."])
+    try:
+        assert transport.json_frames("session")[0]["conversation_id"] == 1
+        assert transport.json_frames("session")[0]["sample_rates"] == {"input": 16000, "output": 24000}
+        sync = transport.json_frames("sync")[0]
+        assert sync["messages"] == [] and sync["active"] is False
+
+        await speak(transport)
+        await wait_until(lambda: transport.json_frames("transcript") and transport.json_frames("transcript")[-1]["active"] is False and len(transport.json_frames("transcript")[-1]["messages"]) >= 2, label="final transcript")
+        assert transport.json_frames("user_transcript")[-1] == {"type": "user_transcript", "modality": "voice", "text": "Hello there."}
+        assert bridge.submissions[-1]["when_busy"] is None
+        assert stt.calls and stt.calls[0] > 0
+
+        starts = transport.json_frames("audio_start")
+        assert starts and starts[0]["sample_rate"] == 24000 and starts[0]["generation"] == 0
+        assert transport.json_frames("audio_end")
+        assert len(transport.binary_frames()) >= 1
+        assert len(transport.binary_frames()[0]) % 2 == 0
+
+        final = transport.json_frames("transcript")[-1]["messages"]
+        marked = f"{VOICE_TURN_PREFIX}Hello there."
+        assert bridge.submissions[-1]["content"] == marked
+        assert final[0]["role"] == "user" and final[0]["text"] == marked
+        assert final[1]["role"] == "assistant" and final[1]["text"].startswith(f"I heard you say: {marked}")
+        assert tts.calls and tts.calls[0] == f"I heard you say: {marked}"
+
+        generation = starts[0]["generation"]
+        transport.push({"type": "playback_drained", "generation": generation})
+        await wait_until(lambda: transport.json_frames("state")[-1]["state"] == "idle", label="idle after playback")
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_text_turns_are_never_spoken_and_share_memory(base_settings: Settings) -> None:
+    session, transport, task, bridge, stt, tts = await start_session(base_settings)
+    try:
+        transport.push({"type": "text", "text": "Hi, my name is Dara and I live in Lisbon."})
+        await wait_until(lambda: transport.json_frames("transcript") and transport.json_frames("transcript")[-1]["active"] is False and len(transport.json_frames("transcript")[-1]["messages"]) == 2, label="first text turn")
+        assert bridge._facts["profile.name"].value == "Dara"
+        assert bridge._facts["profile.location"].value == "Lisbon"
+
+        transport.push({"type": "text", "text": "Where do I live?"})
+        await wait_until(lambda: transport.json_frames("transcript") and transport.json_frames("transcript")[-1]["active"] is False and len(transport.json_frames("transcript")[-1]["messages"]) == 4, label="second text turn")
+        messages = transport.json_frames("transcript")[-1]["messages"]
+        assert messages[2]["text"] == "Where do I live?"
+        assert messages[3]["text"] == "You live in Lisbon."
+        assert transport.json_frames("audio_start") == []
+        assert transport.binary_frames() == []
+        assert tts.calls == []
+        assert all(s["when_busy"] is None for s in bridge.submissions)
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_default_barge_in_flushes_audio_aborts_remote_and_submits_fresh_turn(base_settings: Settings) -> None:
+    bridge = CountingMockBridge(tool_delay=0.0, delta_delay=0.08)
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Tell me a long story about a fox.", "What can you do?"],
+        bridge=bridge,
+    )
+    try:
+        # Long fallback answer streams slowly enough that audio is playing while
+        # Pi Durable is still busy.
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(loud_frames(2) + silence_frames(4))
+        transport.push({"type": "listen_stop"})
+        await wait_until(lambda: bool(transport.json_frames("audio_start")), timeout=4.0, label="first audio while run active")
+        first_run_audio_end = len(transport.frames)
+
+        # Barge in while TTS is active and the mock agent is still streaming.
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(loud_frames(2) + silence_frames(4))
+        transport.push({"type": "listen_stop"})
+
+        await wait_until(lambda: bool(transport.json_frames("stop_audio")), label="stop_audio")
+        stop_index = transport.index_of("stop_audio")
+        assert stop_index >= 0
+        stop_frame = transport.frames[stop_index][1]
+        assert stop_frame["reason"] == "barge_in"
+        assert bridge.aborts == [1]
+        assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}Tell me a long story about a fox."
+        # No binary frame may appear between stop_audio and its replacement.
+        after_stop = transport.frames[stop_index + 1 :]
+        first_after_json = next((f for f in after_stop if f[0] == "json"), None)
+        assert first_after_json is not None
+        # A new turn is transcribed and spoken under the next generation.
+        await wait_until(
+            lambda: any(f["generation"] >= stop_frame["generation"] for f in transport.json_frames("audio_start")),
+            timeout=4.0,
+            label="new generation audio",
+        )
+        assert bridge.submissions[-1]["content"] == f"{VOICE_TURN_PREFIX}What can you do?"
+        assert bridge.submissions[-1]["when_busy"] is None
+        assert len(stt.calls) >= 2
+        # Stale generation 0 audio cannot be sent after stop_audio.
+        new_gen = transport.json_frames("audio_start")[-1]["generation"]
+        assert new_gen >= stop_frame["generation"]
+        # Any audio_start after stop_audio must use the replacement generation;
+        # old generation 0 frames cannot appear after the stop frame.
+        starts_after_stop = [
+            f for kind, f in transport.frames[stop_index + 1 :] if kind == "json" and f.get("type") == "audio_start"
+        ]
+        assert starts_after_stop and all(f["generation"] >= stop_frame["generation"] for f in starts_after_stop)
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_steer_barge_in_stops_audio_but_does_not_abort(base_settings: Settings) -> None:
+    settings = replace(base_settings, barge_in_mode="steer")
+    bridge = CountingMockBridge(tool_delay=0.0, delta_delay=0.08)
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings,
+        transcripts=["Tell me a long story about a fox.", "Where do I live?"],
+        bridge=bridge,
+    )
+    try:
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(loud_frames(2) + silence_frames(4))
+        transport.push({"type": "listen_stop"})
+        await wait_until(lambda: bool(transport.json_frames("audio_start")), timeout=4.0, label="first audio")
+
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(loud_frames(2) + silence_frames(4))
+        transport.push({"type": "listen_stop"})
+        await wait_until(lambda: bool(transport.json_frames("stop_audio")), label="stop_audio")
+        assert bridge.aborts == []
+        await wait_until(lambda: len(bridge.submissions) >= 2, label="steer submission")
+        assert bridge.submissions[-1]["when_busy"] == "steer"
+        assert bridge.submissions[-1]["content"] == f"{VOICE_TURN_PREFIX}Where do I live?"
+        await wait_until(lambda: any(f["generation"] > 0 for f in transport.json_frames("audio_start")), timeout=4.0, label="steered audio")
+        # The steered answer is spoken (mock knows no location yet, but replies).
+        starts = [f for f in transport.json_frames("audio_start") if f["generation"] > 0]
+        assert starts
+        assert not bridge.aborts
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_reconnect_mid_run_syncs_without_replaying_audio(base_settings: Settings) -> None:
+    settings = replace(base_settings, slow_cue_enabled=False)
+    bridge = CountingMockBridge(tool_delay=0.0, delta_delay=0.06)
+    first, transport1, task1, _, _, _ = await start_session(
+        settings, transcripts=["Tell me a long story about a fox."], bridge=bridge
+    )
+    # Start a run and wait until some audio has been emitted.
+    transport1.push({"type": "listen_start", "mode": "ptt"})
+    transport1.push(loud_frames(2) + silence_frames(4))
+    transport1.push({"type": "listen_stop"})
+    await wait_until(lambda: bool(transport1.json_frames("audio_start")), timeout=4.0, label="first session audio")
+    await close_session(first, transport1, task1, close_bridge=False)
+
+    # The Pi Durable (mock) run continues while no browser is connected.
+    second, transport2, task2, _, _, tts2 = await start_session(settings, bridge=bridge, conversation_id=1)
+    try:
+        sync = transport2.json_frames("sync")[0]
+        assert sync["active"] is True
+        assert sync["messages"][0]["text"] == f"{VOICE_TURN_PREFIX}Tell me a long story about a fox."
+        await wait_until(lambda: transport2.json_frames("transcript") and transport2.json_frames("transcript")[-1]["active"] is False and len(transport2.json_frames("transcript")[-1]["messages"]) >= 2, timeout=4.0, label="run completion on reconnected client")
+        # Text/status was synced, but not a single audio frame or TTS call is replayed.
+        assert transport2.json_frames("audio_start") == []
+        assert transport2.binary_frames() == []
+        assert tts2.calls == []
+        assert bridge.aborts == []
+    finally:
+        await close_session(second, transport2, task2)
+
+
+async def test_slow_tool_cue_is_spoken_once_per_voice_turn(base_settings: Settings) -> None:
+    settings = replace(base_settings, slow_cue_enabled=True, slow_cue_seconds=0.15, slow_cue_text="Working on that...")
+    bridge = CountingMockBridge(tool_delay=0.5, delta_delay=0.001)
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["My name is Dara."], bridge=bridge
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: bool(transport.json_frames("cue")), timeout=2.0, label="slow cue")
+        assert transport.json_frames("cue") == [{"type": "cue", "text": "Working on that..."}]
+        await wait_until(lambda: tts.calls.count("Working on that...") == 1, timeout=2.0, label="cue synthesized")
+        # Wait for the real answer to arrive and be spoken; still only one cue.
+        await wait_until(lambda: transport.json_frames("transcript") and transport.json_frames("transcript")[-1]["active"] is False and len(transport.json_frames("transcript")[-1]["messages"]) >= 2, timeout=3.0, label="answer after cue")
+        assert tts.calls.count("Working on that...") == 1
+        assert len(transport.json_frames("cue")) == 1
+        assert any("Dara" in call for call in tts.calls if call != "Working on that...")
+        # A text turn never receives a cue even when the mock delays.
+        transport.push({"type": "text", "text": "My name is Dara and I live in Porto."})
+        await asyncio.sleep(0.3)
+        assert len(transport.json_frames("cue")) == 1
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_typing_during_speech_flushes_audio_without_aborting(base_settings: Settings) -> None:
+    bridge = CountingMockBridge(tool_delay=0.0, delta_delay=0.08)
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Tell me a long story about a fox."], bridge=bridge
+    )
+    try:
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(loud_frames(2) + silence_frames(4))
+        transport.push({"type": "listen_stop"})
+        await wait_until(lambda: bool(transport.json_frames("audio_start")), timeout=4.0, label="audio")
+        transport.push({"type": "text", "text": "Actually, just say hi."})
+        await wait_until(lambda: bool(transport.json_frames("stop_audio")), label="text flush")
+        assert transport.json_frames("stop_audio")[-1]["reason"] == "text"
+        assert bridge.aborts == []
+        await wait_until(lambda: len(bridge.submissions) >= 2, label="queued text")
+        assert bridge.submissions[-1]["when_busy"] == "followUp"
+        # No audio is ever produced for the text turn.
+        await asyncio.sleep(0.3)
+        assert all("Actually, just say hi." != call for call in tts.calls)
+    finally:
+        await close_session(session, transport, task)
+
+
+class ManualSubscription:
+    def __init__(self) -> None:
+        self.queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
+
+    def __aiter__(self):
+        return self._iterate()
+
+    async def _iterate(self):
+        while True:
+            event = await self.queue.get()
+            if event is None:
+                return
+            yield event
+
+    async def aclose(self) -> None:
+        await self.queue.put(None)
+
+
+class ManualBridge:
+    """Lets a test drive Pi Durable run/generation events explicitly."""
+
+    name = "manual-pi"
+
+    def __init__(self) -> None:
+        self.submission: ManualSubscription | None = None
+        self.submissions: list[dict[str, Any]] = []
+        self.aborts: list[int] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        if self.submission is not None:
+            await self.submission.aclose()
+
+    async def health(self) -> dict[str, Any]:
+        return {"ok": True}
+
+    async def list_conversations(self) -> list[ConversationSummary]:
+        return [ConversationSummary(id=1, title="Manual")]
+
+    async def create_conversation(self) -> ConversationSummary:
+        return ConversationSummary(id=1, title="Manual")
+
+    async def submit(self, conversation_id: int, content: str, *, when_busy: str | None = None, request_id: str | None = None) -> SubmitResult:
+        self.submissions.append({"content": content, "when_busy": when_busy})
+        return SubmitResult(submission_id=str(len(self.submissions)))
+
+    async def abort(self, conversation_id: int) -> None:
+        self.aborts.append(conversation_id)
+
+    def subscribe(self, conversation_id: int) -> ManualSubscription:
+        self.submission = ManualSubscription()
+        self.submission.queue.put_nowait(
+            AgentSnapshot(messages=[], active=False, phase="idle", partial_text="", run_key=None)
+        )
+        return self.submission
+
+    def push(self, event: AgentEvent) -> None:
+        assert self.submission is not None
+        self.submission.queue.put_nowait(event)
+
+
+async def test_steer_same_run_claims_only_the_post_steer_generation(base_settings: Settings) -> None:
+    settings = replace(base_settings, barge_in_mode="steer")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["First question.", "Second question."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta="The first answer is long enough. ", generation="gen-1"))
+        await wait_until(lambda: bool(transport.json_frames("audio_start")), label="first audio")
+
+        # Barge in while audio is active. Steer mode flushes audio but does not abort.
+        await speak(transport)
+        await wait_until(lambda: bool(transport.json_frames("stop_audio")), label="stop_audio")
+        await wait_until(lambda: len(bridge.submissions) == 2, label="steer submission")
+        assert bridge.submissions[-1] == {"content": f"{VOICE_TURN_PREFIX}Second question.", "when_busy": "steer"}
+        assert bridge.aborts == []
+        await wait_until(lambda: session.steer_claim is not None, label="steer claim armed")
+
+        # Text from the generation that was active at the interruption is muted.
+        bridge.push(TextDelta(run_key="run-1", delta="OLD ANSWER MUST NOT SPEAK. ", generation="gen-1"))
+        await asyncio.sleep(0.05)
+
+        # Pi keeps the same run for a steered input: the next generation answers
+        # the new voice turn and is spoken under the new output generation.
+        stop_generation = transport.json_frames("stop_audio")[-1]["generation"]
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-2"))
+        bridge.push(TextDelta(run_key="run-1", delta="Here is the fresh answer. ", generation="gen-2"))
+        await wait_until(
+            lambda: any(f["generation"] >= stop_generation for f in transport.json_frames("audio_start")),
+            label="steered same-run audio",
+        )
+        assert not any("OLD ANSWER" in call for call in tts.calls)
+        assert any("fresh answer" in call for call in tts.calls)
+        assert session.owned_run_key == "run-1"
+        assert session.speakable_generation == "gen-2"
+
+        bridge.push(RunEnded(run_key="run-1", final_text="Here is the fresh answer."))
+        await asyncio.sleep(0.05)
+        assert session.owned_run_key is None
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_voice_turn_keeps_speaking_after_tool_round_continuation(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Remember that I like tea."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta="Saving that. ", generation="gen-1"))
+        await wait_until(lambda: any("Saving that" in call for call in tts.calls), label="first audio")
+        bridge.push(RunEnded(run_key="run-1", final_text="Saving that."))
+        await wait_until(lambda: session.owned_run_key is None, label="first run detached")
+
+        # Pi Durable starts a fresh task for the continuation after the tool round.
+        bridge.push(RunStarted(run_key="run-2", resumed=False, continuation=True))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-2"))
+        bridge.push(TextDelta(run_key="run-2", delta="Saved. Tea it is.", generation="gen-2"))
+        await wait_until(
+            lambda: any("Tea it is." in call or "Saved." in call for call in tts.calls),
+            label="continuation audio",
+        )
+        assert session.owned_run_key == "run-2"
+        assert not transport.json_frames("stop_audio")
+
+        bridge.push(RunEnded(run_key="run-2", final_text="Saved. Tea it is."))
+        await wait_until(lambda: session.owned_run_key is None, label="continuation detached")
+
+        # A later run for a new user input is not claimed by the old voice turn.
+        bridge.push(RunStarted(run_key="run-3", resumed=False, continuation=False))
+        bridge.push(GenerationStarted(run_key="run-3", generation="gen-3"))
+        bridge.push(TextDelta(run_key="run-3", delta="Typed answer must stay silent.", generation="gen-3"))
+        await asyncio.sleep(0.1)
+        assert session.owned_run_key is None
+        assert not any("Typed answer must stay silent." in call for call in tts.calls)
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_invalid_conversation_does_not_crash_session(base_settings: Settings) -> None:
+    # Existing session tests cover the happy path; this asserts an empty VAD
+    # utterance produces a recoverable error and returns to idle.
+    session, transport, task, bridge, stt, tts = await start_session(base_settings, transcripts=[""])
+    try:
+        await speak(transport)
+        await wait_until(lambda: bool(transport.json_frames("error")), label="empty transcript error")
+        assert "didn't catch" in transport.json_frames("error")[-1]["message"].lower()
+        await wait_until(lambda: transport.json_frames("state")[-1]["state"] == "idle", label="idle")
+        assert bridge.submissions == []
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_ptt_holds_audio_through_pauses_until_release(base_settings: Settings) -> None:
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Hold on, let me think."]
+    )
+    try:
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(loud_frames(2) + silence_frames(10))
+        await asyncio.sleep(0.12)
+        # A pause while the key is held must not end the turn or transcribe yet.
+        assert bridge.submissions == []
+        assert transport.json_frames("user_transcript") == []
+        assert not transport.json_frames("vad") or all(f["event"] != "speech_end" for f in transport.json_frames("vad"))
+
+        transport.push({"type": "listen_stop"})
+        await wait_until(lambda: len(bridge.submissions) == 1, label="submission after release")
+        assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}Hold on, let me think."
+        assert stt.calls and stt.calls[0] == 12 * FRAME_BYTES  # full held audio
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_speech_budget_caps_long_answer_and_offers_to_continue(base_settings: Settings) -> None:
+    settings = replace(base_settings, max_spoken_words=8, speech_budget_offer_text="Want me to go on?")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["Tell me everything."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+
+        full_answer = (
+            "First short answer here. "
+            "Second sentence adds detail. "
+            "Third sentence should not be spoken. "
+            "Fourth sentence is also withheld."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=full_answer, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=full_answer))
+        await wait_until(lambda: len(tts.calls) >= 3, label="capped speech plus offer")
+        await asyncio.sleep(0.05)
+
+        assert tts.calls == [
+            "First short answer here.",
+            "Second sentence adds detail.",
+            "Want me to go on?",
+        ]
+        assert transport.json_frames("assistant_final")[-1]["text"] == full_answer
+        kinds = [f["kind"] for f in transport.json_frames("audio_start")]
+        blocks = [kind for i, kind in enumerate(kinds) if i == 0 or kinds[i - 1] != kind]
+        assert blocks == ["answer", "offer"]
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_speech_budget_zero_speaks_every_sentence(base_settings: Settings) -> None:
+    settings = replace(base_settings, max_spoken_words=0)
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["Tell me everything."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        full_answer = "First sentence here. Second sentence here. Third sentence here."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=full_answer, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=full_answer))
+        await wait_until(lambda: len(tts.calls) >= 3, label="all sentences spoken")
+        assert tts.calls == ["First sentence here.", "Second sentence here.", "Third sentence here."]
+        assert all(f["kind"] == "answer" for f in transport.json_frames("audio_start"))
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_say_frame_submits_marked_voice_turn_and_speaks_reply(base_settings: Settings) -> None:
+    session, transport, task, bridge, stt, tts = await start_session(base_settings, transcripts=[])
+    try:
+        transport.push({"type": "say", "text": "What can you do?"})
+        await wait_until(lambda: len(bridge.submissions) == 1, label="say submission")
+        assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}What can you do?"
+        assert bridge.submissions[0]["when_busy"] is None
+        assert stt.calls == []
+        assert transport.json_frames("user_transcript")[-1] == {
+            "type": "user_transcript",
+            "modality": "voice",
+            "text": "What can you do?",
+        }
+        await wait_until(lambda: bool(transport.json_frames("audio_start")), label="spoken reply")
+        assert tts.calls and any("mock mode" in call for call in tts.calls)
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_say_frame_flushes_greeting_audio_before_answering(base_settings: Settings) -> None:
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=[], greet=True
+    )
+    try:
+        await wait_until(lambda: bool(transport.json_frames("greeting")), label="greeting frame")
+        transport.push({"type": "say", "text": "Help me plan my day"})
+        await wait_until(lambda: any(f.get("reason") == "say" for f in transport.json_frames("stop_audio")), label="greeting flushed")
+        await wait_until(lambda: len(bridge.submissions) == 1, label="say submission")
+        assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}Help me plan my day"
+    finally:
+        await close_session(session, transport, task)

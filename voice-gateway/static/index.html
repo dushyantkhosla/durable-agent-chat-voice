@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Gateway</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/>
+        <rect x="10.2" y="7" width="1.6" height="6" rx="0.8" fill="currentColor"/>
+        <rect x="12.8" y="5.5" width="1.6" height="9" rx="0.8" fill="currentColor"/>
+        <rect x="15.4" y="8" width="1.4" height="5" rx="0.7" fill="currentColor" opacity="0.6"/>
+        <rect x="7.6" y="8.6" width="1.4" height="3.8" rx="0.7" fill="currentColor" opacity="0.6"/>
+      </svg>
+    </span>
+    <div class="brand-text">
+      <h1>Voice Gateway</h1>
+      <p class="agent-line"><span id="agentName">Connecting…</span> <span id="mockBadge" class="badge" hidden>Mock</span></p>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span id="connState" class="conn" role="status">Disconnected</span>
+    <button id="convosBtn" type="button" class="btn btn-ghost">Conversations</button>
+  </div>
+</header>
+
+<div id="banner" class="banner" hidden role="status"></div>
+<div id="toast" class="toast" hidden role="alert"></div>
+
+<!-- Conversation picker overlay -->
+<div id="pickerOverlay" class="overlay" hidden>
+  <div class="picker" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
+    <h2 id="pickerTitle">Conversations</h2>
+    <p class="muted" id="pickerHint">Pick up where you left off, or start fresh.</p>
+    <div id="pickerError" class="inline-error" hidden role="alert"></div>
+    <ul id="pickerList" class="picker-list"></ul>
+    <div class="picker-empty" id="pickerEmpty" hidden>
+      <p class="muted">No conversations yet. Start your first one:</p>
+    </div>
+    <div class="picker-actions">
+      <button id="newConvoBtn" type="button" class="btn btn-primary">New conversation</button>
+      <button id="pickerCloseBtn" type="button" class="btn btn-ghost" hidden>Close</button>
+    </div>
+  </div>
+</div>
+
+<main class="layout">
+  <section class="chat-card" aria-label="Conversation">
+    <div class="mode-row">
+      <div class="segmented" role="tablist" aria-label="Interaction mode">
+        <button id="tabVoice" type="button" role="tab" aria-selected="true" class="seg seg-active">Voice</button>
+        <button id="tabText" type="button" role="tab" aria-selected="false" class="seg">Text</button>
+      </div>
+      <span id="statePill" class="pill" aria-live="polite">Idle</span>
+    </div>
+
+    <div id="statusLine" class="status-line" aria-live="polite"></div>
+
+    <ol id="transcript" class="transcript" aria-label="Transcript" aria-live="polite"></ol>
+
+    <!-- Voice controls -->
+    <div id="voicePanel" class="voice-panel">
+      <div class="voice-row">
+        <button id="talkBtn" type="button" class="talk-btn" aria-pressed="false">
+          <span id="talkLabel">Hold Space to talk</span>
+          <span id="talkHint" class="talk-hint">Hold Space or press &amp; hold this button</span>
+        </button>
+      </div>
+      <div class="voice-row voice-sub">
+        <label class="switch">
+          <input type="checkbox" id="handsFree">
+          <span class="switch-track" aria-hidden="true"></span>
+          <span>Hands-free</span>
+        </label>
+        <div class="meter" aria-hidden="true">
+          <div id="meterFill" class="meter-fill"></div>
+        </div>
+        <span id="listenLabel" class="muted small"></span>
+      </div>
+      <p id="micError" class="inline-error" hidden role="alert"></p>
+    </div>
+
+    <!-- Text controls -->
+    <div id="textPanel" class="text-panel" hidden>
+      <label class="visually-hidden" for="textInput">Type a message</label>
+      <textarea id="textInput" rows="2" placeholder="Type a message… (Enter to send, Shift+Enter for newline)"></textarea>
+      <button id="sendBtn" type="button" class="btn btn-primary">Send</button>
+    </div>
+  </section>
+
+  <aside class="side-card" aria-label="Session info">
+    <h2>Session</h2>
+    <dl class="facts">
+      <div><dt>Conversation</dt><dd id="factConvo">—</dd></div>
+      <div><dt>Agent</dt><dd id="factAgent">—</dd></div>
+      <div><dt>Mode</dt><dd id="factMode">Voice · push-to-talk</dd></div>
+      <div><dt>Audio</dt><dd id="factAudio">mic 16 kHz · out 24 kHz</dd></div>
+    </dl>
+    <h2>How it works</h2>
+    <ul class="tips">
+      <li><strong>Voice:</strong> hold <kbd>Space</kbd> (or the talk button) to speak; release to send.</li>
+      <li><strong>Hands-free:</strong> toggle on, then tap to start/stop listening.</li>
+      <li>Speak while the agent talks to barge in — playback stops right away.</li>
+      <li><strong>Text:</strong> type and press <kbd>Enter</kbd>. Text replies are silent.</li>
+    </ul>
+  </aside>
+</main>
+
+<script src="/static/app.js" defer></script>
+</body>
+</html>

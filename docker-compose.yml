@@ -1,0 +1,70 @@
+services:
+  # Single user-facing entry point on PORT (default 3000). It serves the PWA,
+  # its API/SSE, and proxies the voice WebSocket to the standalone gateway.
+  web:
+    image: caddy:2.10.2-alpine
+    container_name: agent-web
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - agent-net
+    depends_on:
+      agent:
+        condition: service_healthy
+
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agent-blueprint:base
+    container_name: agent-blueprint
+    init: true
+    restart: unless-stopped
+    # Reachable only on agent-net; the Caddy `web` service owns the host port.
+    expose:
+      - "3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      PUBLIC_URL: http://localhost:${PORT:-3000}
+      WORKSPACE_DIR: /workspace
+      DATA_DIR: /data
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-dev-token-change-me}
+      AGENT_NAME: ${AGENT_NAME:-Assistant}
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-}
+      MODEL_ID: ${MODEL_ID:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+    volumes:
+      - ./workspace/soul.md:/workspace/soul.md:ro
+      - ./workspace/skills:/workspace/skills
+      - ./workspace/bin:/workspace/bin
+      - ./workspace/extensions:/workspace/extensions
+      - ./workspace/artifacts:/workspace/artifacts
+      # Persistent Pi Durable SQLite database + state. Single container owns this volume.
+      - agent_data:/data
+    # Shared service boundary for the Caddy front door and the standalone
+    # voice-gateway service. Create it once with
+    # `docker network create agent-net` before the first start.
+    networks:
+      - agent-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+networks:
+  agent-net:
+    external: true
+
+volumes:
+  agent_data:

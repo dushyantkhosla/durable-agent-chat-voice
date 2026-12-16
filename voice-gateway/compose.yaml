@@ -1,0 +1,67 @@
+services:
+  voice-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: voice-gateway:local
+    container_name: voice-gateway
+    init: true
+    restart: unless-stopped
+    # No host port: in the integrated stack the PWA at http://127.0.0.1:3000
+    # reaches this service through the Caddy `web` service on agent-net. Use
+    # `-f compose.yaml -f compose.standalone.yaml` for the gateway-only dev UI.
+    expose:
+      - "8000"
+    env_file:
+      - .env
+    environment:
+      VOICE_GATEWAY_HOST: 0.0.0.0
+      VOICE_GATEWAY_PORT: 8000
+      MODEL_CACHE_DIR: /models
+      HF_HOME: /models/huggingface
+      # Container name of the unmodified Pi Durable service on agent-net.
+      PI_DURABLE_URL: ${PI_DURABLE_URL:-http://agent-blueprint:3000}
+      # Set to /run/pi-durable/pi.sock with the `socket` profile to use UDS.
+      PI_DURABLE_SOCKET: ${PI_DURABLE_SOCKET:-}
+      PI_DURABLE_TOKEN: ${PI_DURABLE_TOKEN:-}
+      MOCK_AGENT: ${MOCK_AGENT:-false}
+      MOCK_TOOL_DELAY: ${MOCK_TOOL_DELAY:-2.2}
+      STT_ENGINE: ${STT_ENGINE:-onnx}
+      TTS_ENGINE: ${TTS_ENGINE:-onnx}
+      VAD_ENGINE: ${VAD_ENGINE:-onnx}
+    volumes:
+      - voice_gateway_models:/models
+      - pi_durable_socket:/run/pi-durable
+    networks:
+      - agent-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Optional Unix-domain-socket transport. Pi Durable serves TCP HTTP only, so
+  # this tiny sidecar exposes its existing REST/SSE API on a shared UDS volume.
+  # Enable with: PI_DURABLE_SOCKET=/run/pi-durable/pi.sock docker compose --profile socket up -d
+  pi-socket-proxy:
+    image: alpine/socat:1.8.0.3
+    container_name: voice-gateway-pi-socket
+    profiles: ["socket"]
+    restart: unless-stopped
+    command:
+      - "UNIX-LISTEN:/run/pi-durable/pi.sock,fork,reuseaddr,mode=666"
+      - "TCP:agent-blueprint:3000"
+    volumes:
+      - pi_durable_socket:/run/pi-durable
+    networks:
+      - agent-net
+
+networks:
+  agent-net:
+    external: true
+    name: ${AGENT_NETWORK:-agent-net}
+
+volumes:
+  voice_gateway_models:
+  pi_durable_socket:
