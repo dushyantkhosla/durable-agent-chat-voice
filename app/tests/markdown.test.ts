@@ -1,10 +1,14 @@
 // Behavior tests for renderMarkdown sanitizing, exercised through the real
-// marked + DOMPurify path with a jsdom window (DOMPurify needs a DOM).
+// marked + DOMPurify path. DOMPurify only sanitizes with a real DOM, and the
+// real render path must be proven inert, so this file is the deliberate
+// exception that uses jsdom (loaded dynamically so pure-helper suites never
+// depend on it).
 // Run from the repo root (or app/): node --experimental-strip-types --test app/tests/markdown.test.ts
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+
 // @ts-expect-error -- jsdom ships no bundled TypeScript types.
-import { JSDOM } from 'jsdom';
+const { JSDOM } = await import('jsdom');
 
 // renderMarkdown's DOMPurify module reads the global window when it is first
 // imported, and renderMarkdown itself renders only when window exists.
