@@ -34,6 +34,13 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def revision_kwargs(model: str, default_model: str, revision: str | None) -> dict[str, str]:
+    """Pin the default model repo to an immutable commit; leave local/user overrides alone."""
+    if revision and model == default_model:
+        return {"revision": revision}
+    return {}
+
+
 def ensure_cached_file(
     url: str,
     destination: Path,

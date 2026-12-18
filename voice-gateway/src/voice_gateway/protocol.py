@@ -60,6 +60,9 @@ from .audio_vad import FRAME_BYTES
 
 INPUT_FRAME_SAMPLES = FRAME_BYTES // 2
 OUTPUT_SEGMENT_MS = 100
+# One client binary frame is a small worklet-sized audio chunk; anything
+# larger is rejected instead of being buffered.
+MAX_AUDIO_FRAME_BYTES = 1024 * 1024
 
 
 @dataclass
@@ -69,19 +72,21 @@ class PcmFramer:
     buffer: bytearray = field(default_factory=bytearray)
 
     def feed(self, data: bytes) -> list[bytes]:
+        if len(data) > MAX_AUDIO_FRAME_BYTES:
+            raise ValueError(
+                f"Audio frame of {len(data)} bytes exceeds the {MAX_AUDIO_FRAME_BYTES} byte limit"
+            )
         self.buffer.extend(data)
-        if len(self.buffer) % 2:
-            # Keep a dangling odd byte for the next chunk (PCM16 is 2 bytes).
-            self.buffer = self.buffer[:-1]
-            extra = data[-1:]
-        else:
-            extra = b""
         frames: list[bytes] = []
-        while len(self.buffer) >= FRAME_BYTES:
-            frames.append(bytes(self.buffer[:FRAME_BYTES]))
-            del self.buffer[:FRAME_BYTES]
-        if extra:
-            self.buffer.extend(extra)
+        start = 0
+        end = len(self.buffer)
+        while end - start >= FRAME_BYTES:
+            frames.append(bytes(self.buffer[start : start + FRAME_BYTES]))
+            start += FRAME_BYTES
+        if start:
+            del self.buffer[:start]
+        # Any remainder (< FRAME_BYTES), including a dangling odd byte, stays
+        # buffered for the next chunk.
         return frames
 
     def clear(self) -> None:

@@ -14,6 +14,7 @@ import numpy as np
 
 from .audio_vad import pcm16le_to_float32
 from .config import Settings
+from .downloads import revision_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -79,8 +80,9 @@ class _ParakeetBase:
 class MLXParakeetSTT(_ParakeetBase):
     name = "mlx-parakeet"
 
-    def __init__(self, model: str = MLX_PARAKEET_MODEL) -> None:
+    def __init__(self, model: str = MLX_PARAKEET_MODEL, *, revision: str | None = None) -> None:
         super().__init__(model)
+        self.revision = revision
 
     def _load(self) -> Any:  # pragma: no cover - Apple Silicon optional extra
         try:
@@ -91,9 +93,10 @@ class MLXParakeetSTT(_ParakeetBase):
                 "or set STT_ENGINE=onnx/fake."
             ) from exc
         log.info("Loading MLX Parakeet model %s (first use may download weights)", self.model)
-        # mlx-audio resolves local paths and Hugging Face repos itself. The repo
-        # is already a local snapshot in some installs, so pass it unchanged.
-        return load(self.model)
+        # mlx-audio resolves local paths and Hugging Face repos itself.
+        return load(
+            self.model, **revision_kwargs(self.model, MLX_PARAKEET_MODEL, self.revision)
+        )
 
     def _infer(self, pcm16: bytes) -> str:  # pragma: no cover - optional dependency
         import mlx.core as mx
@@ -111,8 +114,15 @@ class MLXParakeetSTT(_ParakeetBase):
 class OnnxParakeetSTT(_ParakeetBase):
     name = "onnx-parakeet"
 
-    def __init__(self, model: str = ONNX_PARAKEET_MODEL, *, cache_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        model: str = ONNX_PARAKEET_MODEL,
+        *,
+        cache_dir: Path | None = None,
+        revision: str | None = None,
+    ) -> None:
         super().__init__(model)
+        self.revision = revision
         cache = cache_dir or (Path(os.environ["MODEL_CACHE_DIR"]).expanduser() if os.getenv("MODEL_CACHE_DIR") else None)
         if cache is not None:
             # huggingface_hub reads this at import time; set it before onnx_asr.
@@ -127,7 +137,11 @@ class OnnxParakeetSTT(_ParakeetBase):
                 "or set STT_ENGINE=mlx/fake."
             ) from exc
         log.info("Loading ONNX Parakeet model %s (first use may download weights)", self.model)
-        return onnx_asr.load_model(self.model, providers=["CPUExecutionProvider"])
+        kwargs: dict[str, Any] = {
+            "providers": ["CPUExecutionProvider"],
+            **revision_kwargs(self.model, ONNX_PARAKEET_MODEL, self.revision),
+        }
+        return onnx_asr.load_model(self.model, **kwargs)
 
     def _infer(self, pcm16: bytes) -> str:  # pragma: no cover - optional dependency
         samples = pcm16le_to_float32(pcm16).astype(np.float32)
@@ -166,10 +180,14 @@ def create_stt_engine(settings: Settings) -> STTEngine:
     if engine == "fake":
         return FakeSTTEngine()
     if engine == "mlx":
-        return MLXParakeetSTT(settings.stt_model or MLX_PARAKEET_MODEL)
+        return MLXParakeetSTT(
+            settings.stt_model or MLX_PARAKEET_MODEL,
+            revision=settings.stt_mlx_revision,
+        )
     if engine == "onnx":
         return OnnxParakeetSTT(
             settings.stt_model or ONNX_PARAKEET_MODEL,
             cache_dir=settings.resolved_model_cache_dir,
+            revision=settings.stt_revision,
         )
     raise ValueError(f"Unsupported STT_ENGINE={settings.stt_engine!r}; use auto, mlx, onnx, or fake")

@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Literal, Protocol, Union
 
@@ -246,9 +245,7 @@ def _has_tool_calls(message: dict[str, Any]) -> bool:
     )
 
 
-def _failed(live: dict[str, Any], run: Any) -> bool:
-    if not isinstance(run, dict):
-        return bool(live.get("runFailure"))
+def _failed(live: dict[str, Any]) -> bool:
     return bool(live.get("runFailure"))
 
 
@@ -316,7 +313,7 @@ class ConversationViewReducer:
             # applied before the final transcript snapshot clears the live
             # bubble, and both must precede RunEnded.
             events.append(idle_snapshot)
-            events.append(RunEnded(run_key=previous, final_text=final_text, failed=_failed(live, run)))
+            events.append(RunEnded(run_key=previous, final_text=final_text, failed=_failed(live)))
             self.state.run_key = None
             self.state.generation_key = None
             self.state.live_text = ""
@@ -494,8 +491,10 @@ class PiDurableSubscription:
 
     async def _run(self) -> None:
         delay = self.bridge.settings.sse_reconnect_min
-        first = True
+        has_connected = False
         while not self._closed:
+            # Each connection baselines on its first snapshot so partial text
+            # produced while disconnected is never replayed as speech.
             baseline = True
             try:
                 async with self.bridge.stream_client() as client:
@@ -513,10 +512,10 @@ class PiDurableSubscription:
                                 f"SSE stream failed with HTTP {response.status_code}",
                                 status=response.status_code,
                             )
-                        first = False
                         delay = self.bridge.settings.sse_reconnect_min
-                        if not baseline:
+                        if has_connected:
                             await self._queue.put(BridgeStatus("connected"))
+                        has_connected = True
                         buffer: list[str] = []
                         async for line in response.aiter_lines():
                             if self._closed:
@@ -525,40 +524,44 @@ class PiDurableSubscription:
                                 if buffer:
                                     block = "\n".join(buffer)
                                     buffer.clear()
-                                    self._handle_sse_block(block, baseline=baseline)
+                                    if self._apply_sse_block(block, baseline=baseline):
+                                        # Baseline snapshot consumed; later updates stream normally.
+                                        baseline = False
                                 continue
                             buffer.append(line)
                         if buffer:
-                            self._handle_sse_block("\n".join(buffer), baseline=baseline)
+                            if self._apply_sse_block("\n".join(buffer), baseline=baseline):
+                                baseline = False
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # network error, malformed stream, timeout
-                if first:
-                    first = False
                 log.warning("Pi Durable SSE for conversation %s: %s", self.conversation_id, exc)
                 await self._queue.put(BridgeStatus("reconnecting", str(exc)))
             # The server closes the stream (`end` event) or the connection failed.
             if self._closed:
                 return
-            baseline = False  # every reconnect baselines existing partial text
             await asyncio.sleep(delay)
             delay = min(self.bridge.settings.sse_reconnect_max, delay * 2)
 
-    def _handle_sse_block(self, block: str, *, baseline: bool) -> None:
+    def _apply_sse_block(self, block: str, *, baseline: bool) -> bool:
+        """Apply one SSE block; returns True when the baseline snapshot was consumed."""
         event, data = _parse_sse_block(block)
         if not data:
-            return
+            return False
         try:
             payload = json.loads(data)
         except json.JSONDecodeError:
             log.warning("Ignoring malformed SSE JSON for conversation %s", self.conversation_id)
-            return
+            return False
         if event in {"snapshot", "update"}:
             value = payload.get("value") if isinstance(payload, dict) else None
             if isinstance(value, dict):
-                events = self._reducer.apply(value, baseline=baseline and event == "snapshot")
+                use_baseline = baseline and event == "snapshot"
+                events = self._reducer.apply(value, baseline=use_baseline)
                 for item in events:
                     self._queue.put_nowait(item)
+                return use_baseline
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -706,7 +709,3 @@ class PiDurableBridge:
 
     def subscribe(self, conversation_id: int) -> PiDurableSubscription:
         return PiDurableSubscription(self, conversation_id)
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "conversation"

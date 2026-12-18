@@ -1,6 +1,6 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { SESSION_COOKIE, sessionCookieValue, verifyRawToken } from '$lib/server/auth';
+import { SESSION_COOKIE, cookieSecure, sessionCookieValue, verifyRawToken } from '$lib/server/auth';
 
 export const POST: RequestHandler = async ({ request, cookies }) => {
   const body = (await request.json().catch(() => ({}))) as { token?: unknown };
@@ -13,7 +13,7 @@ export const POST: RequestHandler = async ({ request, cookies }) => {
     httpOnly: true,
     sameSite: 'lax',
     maxAge: 60 * 60 * 24 * 30,
-    secure: process.env.COOKIE_SECURE === 'true'
+    secure: cookieSecure()
   });
   return json({ ok: true });
 };

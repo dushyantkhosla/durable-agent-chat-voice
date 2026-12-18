@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import uuid
@@ -12,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -26,6 +28,42 @@ from .stt import STTEngine, create_stt_engine
 from .tts import TTSEngine, create_tts_engine
 
 log = logging.getLogger("voice_gateway")
+
+# Lockstep pair with app/src/lib/server/auth.ts: both use the `agent_session`
+# cookie name and hash the token with the `:agent-blueprint-session` suffix.
+SESSION_COOKIE = "agent_session"
+_SESSION_COOKIE_SUFFIX = "agent-blueprint-session"
+
+
+def session_cookie_value(token: str) -> str:
+    """Derive the opaque session cookie value the app sets after login."""
+    return hashlib.sha256(f"{token}:{_SESSION_COOKIE_SUFFIX}".encode()).hexdigest()
+
+
+def _cookie_value(cookie_header: str | None, name: str) -> str | None:
+    if not cookie_header:
+        return None
+    for part in cookie_header.split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip('"')
+    return None
+
+
+def is_authenticated(settings: Settings, cookie_header: str | None) -> bool:
+    """Check the shared session cookie.
+
+    Fail closed: with no token configured only mock/demo mode is open; the real
+    gateway denies every request until PI_DURABLE_TOKEN is set.
+    """
+    token = settings.pi_durable_token
+    if not token:
+        return settings.mock_agent
+    candidate = _cookie_value(cookie_header, SESSION_COOKIE)
+    if not candidate:
+        return False
+    expected = session_cookie_value(token)
+    return hmac.compare_digest(candidate.encode(), expected.encode())
 
 
 class WebSocketTransport:
@@ -107,6 +145,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if not settings.pi_durable_token and not settings.mock_agent:
+            log.warning(
+                "PI_DURABLE_TOKEN is not set: voice gateway auth is locked (fail-closed); "
+                "conversation routes and /voice will reject all requests until it is configured."
+            )
         await bridge.start()
         log.info(
             "Voice Gateway ready — agent=%s transport=%s stt=%s tts=%s barge-in=%s",
@@ -180,8 +223,16 @@ def create_app(
             "input_frame_ms": 32,
         }
 
+    def require_auth(request: Request) -> JSONResponse | None:
+        if is_authenticated(settings, request.headers.get("cookie")):
+            return None
+        return JSONResponse({"error": "Authentication required"}, status_code=401)
+
     @app.get("/api/conversations")
-    async def list_conversations():
+    async def list_conversations(request: Request):
+        unauthorized = require_auth(request)
+        if unauthorized is not None:
+            return unauthorized
         try:
             conversations = await bridge.list_conversations()
         except PiDurableError as exc:
@@ -189,7 +240,10 @@ def create_app(
         return {"conversations": [c.as_dict() for c in conversations]}
 
     @app.post("/api/conversations", status_code=201)
-    async def create_conversation():
+    async def create_conversation(request: Request):
+        unauthorized = require_auth(request)
+        if unauthorized is not None:
+            return unauthorized
         try:
             conversation = await bridge.create_conversation()
         except PiDurableError as exc:
@@ -198,6 +252,9 @@ def create_app(
 
     @app.websocket("/voice")
     async def voice_socket(websocket: WebSocket):
+        if not is_authenticated(settings, websocket.headers.get("cookie")):
+            await websocket.close(code=4401)
+            return
         await websocket.accept()
         transport = WebSocketTransport(websocket)
         connection_token = uuid.uuid4().hex

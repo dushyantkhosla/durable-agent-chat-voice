@@ -17,10 +17,12 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 
 /* Tier 3: hot current-state Document (standing preferences / current state). */
 
-import type { MemoryItem } from './memory-list';
-import { upsertMemoryItem } from './memory-list';
+// Keep the .ts extension so node --experimental-strip-types (node:test) can
+// resolve this relative import; SvelteKit/Vite and tsc allow it too.
+import type { MemoryItem } from './memory-list.ts';
+import { upsertMemoryItem } from './memory-list.ts';
 
-export type { MemoryItem } from './memory-list';
+export type { MemoryItem } from './memory-list.ts';
 export type MemoryState = { items: MemoryItem[] };
 
 /** Lean session-scoped Pi Durable Document; raw history remains the source of truth. */
@@ -39,12 +41,24 @@ export function renderMemory(state: Readonly<MemoryState> | undefined): string |
 
 /* Tier 2: SQLite FTS5 index over the immutable Tier 1 entries() log. */
 
+export const HISTORY_INDEX_REUSE_MS = 30_000;
+
+type HistoryIndexState = {
+  inFlight?: Promise<void>;
+  completedAt?: number;
+};
+
 let historyDb: DatabaseSync | undefined;
 let historyDbPath: string | undefined;
+let historyIndexState: { path: string; state: HistoryIndexState } | undefined;
+
+function historyDbFile(dataDir: string): string {
+  return join(dataDir, 'history.sqlite');
+}
 
 function getHistoryDb(dataDir: string): DatabaseSync {
   mkdirSync(dataDir, { recursive: true });
-  const path = join(dataDir, 'history.sqlite');
+  const path = historyDbFile(dataDir);
   if (historyDb && historyDbPath === path) return historyDb;
   historyDb?.close();
   const db = new DatabaseSync(path);
@@ -62,6 +76,15 @@ function getHistoryDb(dataDir: string): DatabaseSync {
   historyDb = db;
   historyDbPath = path;
   return db;
+}
+
+/** Close the history FTS database and clear single-flight state. Called from harness shutdown; safe to call repeatedly. */
+export function closeHistoryDb(): void {
+  const db = historyDb;
+  historyDb = undefined;
+  historyDbPath = undefined;
+  historyIndexState = undefined;
+  db?.close();
 }
 
 function contentText(content: unknown): string {
@@ -141,6 +164,39 @@ async function indexNewEntries(harness: Harness, db: DatabaseSync, context: Cont
   }
 }
 
+function historyIndexStateFor(dbPath: string): HistoryIndexState {
+  if (historyIndexState?.path === dbPath) return historyIndexState.state;
+  const state: HistoryIndexState = {};
+  historyIndexState = { path: dbPath, state };
+  return state;
+}
+
+async function ensureHistoryIndexed(
+  harness: Harness,
+  db: DatabaseSync,
+  dbPath: string,
+  context: Context
+): Promise<void> {
+  const state = historyIndexStateFor(dbPath);
+  if (state.inFlight) return state.inFlight;
+  if (state.completedAt !== undefined && Date.now() - state.completedAt < HISTORY_INDEX_REUSE_MS) return;
+  const scan = indexNewEntries(harness, db, context).then(
+    () => {
+      state.completedAt = Date.now();
+    },
+    (error) => {
+      state.completedAt = undefined;
+      throw error;
+    }
+  );
+  let tracked: Promise<void> | undefined;
+  tracked = scan.finally(() => {
+    if (state.inFlight === tracked) state.inFlight = undefined;
+  });
+  state.inFlight = tracked;
+  return tracked;
+}
+
 function ftsQuery(query: string): string {
   return (query.match(/[\p{L}\p{N}_]+/gu) ?? [])
     .map((token) => `"${token.replace(/"/g, '""')}"`)
@@ -163,7 +219,7 @@ export async function searchHistory(
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
   const db = getHistoryDb(dataDir);
-  await indexNewEntries(harness, db, context);
+  await ensureHistoryIndexed(harness, db, historyDbFile(dataDir), context);
 
   let sql = `SELECT conversation_id, entry_id, role, timestamp,
       snippet(history_fts, 0, '[', ']', '…', 12) AS snippet

@@ -13,6 +13,7 @@ from voice_gateway.mock_agent import MockAgentBridge
 from voice_gateway.pi_bridge import (
     AgentEvent,
     AgentSnapshot,
+    BridgeStatus,
     ConversationSummary,
     GenerationStarted,
     RunEnded,
@@ -20,6 +21,7 @@ from voice_gateway.pi_bridge import (
     SubmitResult,
     TextDelta,
 )
+from voice_gateway.protocol import MAX_AUDIO_FRAME_BYTES
 from voice_gateway.session import VOICE_TURN_PREFIX, TurnStateMachine, VoiceSession
 from voice_gateway.stt import FakeSTTEngine
 from voice_gateway.tts import FakeTTSEngine
@@ -543,6 +545,40 @@ async def test_steer_same_run_claims_only_the_post_steer_generation(base_setting
         await close_session(session, transport, task)
 
 
+async def test_reconnect_resync_resends_unchanged_transcript(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        active_snapshot = AgentSnapshot(
+            messages=[],
+            active=True,
+            phase="thinking",
+            partial_text="Working on it",
+            run_key="run-1",
+        )
+        bridge.push(active_snapshot)
+        await wait_until(lambda: len(transport.json_frames("transcript")) == 1, label="active transcript")
+        assert transport.json_frames("transcript")[-1]["partial_text"] == "Working on it"
+
+        # The SSE stream reconnects and sends the identical baseline snapshot.
+        # The reconnect clears the last-sent transcript signature so the client
+        # still receives a fresh transcript frame.
+        bridge.push(BridgeStatus("connected"))
+        bridge.push(active_snapshot)
+        await wait_until(
+            lambda: len(transport.json_frames("transcript")) == 2,
+            timeout=1.0,
+            label="forced transcript resync after reconnect",
+        )
+        resync = transport.json_frames("transcript")[-1]
+        assert resync["partial_text"] == "Working on it"
+        assert resync["phase"] == "thinking" and resync["active"] is True
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_voice_turn_keeps_speaking_after_tool_round_continuation(base_settings: Settings) -> None:
     bridge = ManualBridge()
     session, transport, task, bridge, stt, tts = await start_session(
@@ -594,6 +630,34 @@ async def test_invalid_conversation_does_not_crash_session(base_settings: Settin
         assert "didn't catch" in transport.json_frames("error")[-1]["message"].lower()
         await wait_until(lambda: transport.json_frames("state")[-1]["state"] == "idle", label="idle")
         assert bridge.submissions == []
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_oversized_audio_frame_is_rejected_and_session_stays_usable(base_settings: Settings) -> None:
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Still works."]
+    )
+    try:
+        transport.push({"type": "listen_start", "mode": "ptt"})
+        transport.push(b"\x00" * (MAX_AUDIO_FRAME_BYTES + 2))
+        await wait_until(
+            lambda: bool(transport.json_frames("error")),
+            timeout=1.0,
+            label="oversized audio error",
+        )
+        error = transport.json_frames("error")[-1]
+        assert error["recoverable"] is True
+        assert "large" in error["message"].lower()
+        assert session.closed is False and not task.done()
+
+        # The session and framer remain usable for normal audio.
+        normal_audio = loud_frames(2) + silence_frames(4)
+        transport.push(normal_audio)
+        transport.push({"type": "listen_stop"})
+        await wait_until(lambda: len(bridge.submissions) == 1, label="audio after rejected frame")
+        assert bridge.submissions[-1]["content"] == f"{VOICE_TURN_PREFIX}Still works."
+        assert stt.calls == [len(normal_audio)]
     finally:
         await close_session(session, transport, task)
 

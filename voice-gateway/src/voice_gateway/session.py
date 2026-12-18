@@ -649,7 +649,7 @@ class VoiceSession:
     async def _on_bridge_status(self, event: BridgeStatus) -> None:
         await self._send_json({"type": "bridge", "status": event.status, "detail": event.detail})
         if event.status == "connected":
-            self.last_transcript_signature = None
+            self._last_transcript_signature = None
         await self._emit_state()
 
     # -- browser control frames -------------------------------------------
@@ -749,7 +749,14 @@ class VoiceSession:
     async def _on_audio(self, data: bytes) -> None:
         if self.listen_mode is None or self.segmenter is None or self.vad is None:
             return
-        for frame in self.framer.feed(data):
+        try:
+            frames = self.framer.feed(data)
+        except ValueError as exc:
+            log.warning("Rejected audio frame for session %s: %s", self.conversation_id, exc)
+            self.framer.clear()
+            await self._send_error("Audio frame is too large.", recoverable=True)
+            return
+        for frame in frames:
             if self.listen_mode is None:
                 break
             if self.ptt_done:
