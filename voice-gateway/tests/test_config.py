@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from voice_gateway.config import Settings
 
 
@@ -66,6 +68,25 @@ def test_invalid_float_env_logs_warning_naming_variable(monkeypatch, caplog):
         and "0.5" in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_rate_settings_are_not_configurable(monkeypatch) -> None:
+    monkeypatch.setenv("INPUT_SAMPLE_RATE", "8000")
+    monkeypatch.setenv("OUTPUT_SAMPLE_RATE", "48000")
+    settings = Settings.from_env()
+    assert not hasattr(settings, "input_sample_rate")
+    assert not hasattr(settings, "output_sample_rate")
+    with pytest.raises(TypeError):
+        Settings(input_sample_rate=16000)
+    with pytest.raises(TypeError):
+        Settings(output_sample_rate=24000)
+
+
+def test_out_of_range_sample_rate_env_is_ignored(monkeypatch) -> None:
+    monkeypatch.setenv("INPUT_SAMPLE_RATE", "1")
+    monkeypatch.setenv("OUTPUT_SAMPLE_RATE", "not-a-number")
+    settings = Settings.from_env()
+    assert settings.port == 8000
 
 
 def test_valid_numeric_env_values_behave_as_before(monkeypatch, caplog):
