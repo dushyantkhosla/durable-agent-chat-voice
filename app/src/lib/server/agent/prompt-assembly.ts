@@ -47,10 +47,26 @@ export function createPromptAssembly<Input = undefined, Context = undefined>(
   const discover = options.discover ?? discoverWorkspace;
 
   async function run(input: Input, context: Context): Promise<PromptRenderResult> {
+    let remaining = PROMPT_BUDGET_CHARS;
+    function fitSection(section: PromptSectionName, text: string | undefined): string | undefined {
+      if (text === undefined || text.length === 0) return text;
+      if (text.length <= remaining) {
+        remaining -= text.length;
+        return text;
+      }
+      const kept = text.slice(0, remaining);
+      const dropped = text.length - kept.length;
+      remaining = 0;
+      console.warn(
+        `[agent] prompt budget exceeded: section "${section}" truncated by ${dropped} characters (budget ${PROMPT_BUDGET_CHARS} characters per render).`
+      );
+      return kept || undefined;
+    }
+
     const discovery = await discover(options.workspaceDir);
-    const soul = discovery.soul.trim() || undefined;
-    const available = renderDiscovery(discovery);
-    const memory = renderMemory(await options.readMemorySnapshot(input, context));
+    const soul = fitSection('soul', discovery.soul.trim() || undefined);
+    const available = fitSection('available_tools_and_skills', renderDiscovery(discovery));
+    const memory = fitSection('current_state', renderMemory(await options.readMemorySnapshot(input, context)));
     return {
       sections: [
         { name: 'soul', text: soul },
