@@ -17,8 +17,8 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 
 /* Tier 3: hot current-state Document (standing preferences / current state). */
 
-import type { MemoryItem } from './memory-list';
-import { upsertMemoryItem } from './memory-list';
+import type { MemoryItem } from './memory-list.ts';
+import { upsertMemoryItem } from './memory-list.ts';
 
 export type { MemoryItem } from './memory-list';
 export type MemoryState = { items: MemoryItem[] };
@@ -41,10 +41,15 @@ export function renderMemory(state: Readonly<MemoryState> | undefined): string |
 
 let historyDb: DatabaseSync | undefined;
 let historyDbPath: string | undefined;
+let historyIndexInFlight: { path: string; promise: Promise<void> } | undefined;
+
+function historyDbFile(dataDir: string): string {
+  return join(dataDir, 'history.sqlite');
+}
 
 function getHistoryDb(dataDir: string): DatabaseSync {
   mkdirSync(dataDir, { recursive: true });
-  const path = join(dataDir, 'history.sqlite');
+  const path = historyDbFile(dataDir);
   if (historyDb && historyDbPath === path) return historyDb;
   historyDb?.close();
   const db = new DatabaseSync(path);
@@ -141,6 +146,20 @@ async function indexNewEntries(harness: Harness, db: DatabaseSync, context: Cont
   }
 }
 
+async function ensureHistoryIndexed(
+  harness: Harness,
+  db: DatabaseSync,
+  dbPath: string,
+  context: Context
+): Promise<void> {
+  if (historyIndexInFlight?.path === dbPath) return historyIndexInFlight.promise;
+  const run = indexNewEntries(harness, db, context).finally(() => {
+    if (historyIndexInFlight?.promise === run) historyIndexInFlight = undefined;
+  });
+  historyIndexInFlight = { path: dbPath, promise: run };
+  return run;
+}
+
 function ftsQuery(query: string): string {
   return (query.match(/[\p{L}\p{N}_]+/gu) ?? [])
     .map((token) => `"${token.replace(/"/g, '""')}"`)
@@ -163,7 +182,7 @@ export async function searchHistory(
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
   const db = getHistoryDb(dataDir);
-  await indexNewEntries(harness, db, context);
+  await ensureHistoryIndexed(harness, db, historyDbFile(dataDir), context);
 
   let sql = `SELECT conversation_id, entry_id, role, timestamp,
       snippet(history_fts, 0, '[', ']', '…', 12) AS snippet
