@@ -35,11 +35,7 @@ export function verifyRawToken(candidate: string): boolean {
   return safeEqual(candidate, expectedToken());
 }
 
-/**
- * Cookie stores a derived opaque value, never the raw PWA_AUTH_TOKEN.
- * Lockstep pair with voice-gateway/src/voice_gateway/server.py: both use the
- * `agent_session` cookie name and the `:agent-blueprint-session` hash suffix.
- */
+/** Cookie stores a derived opaque value, never the raw PWA_AUTH_TOKEN. */
 export function sessionCookieValue(): string {
   return createHash('sha256').update(`${expectedToken()}:agent-blueprint-session`).digest('hex');
 }

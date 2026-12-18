@@ -1,0 +1,56 @@
+{
+  "session_cookie": {
+    "name": "agent_session",
+    "derivation_suffix": "agent-blueprint-session",
+    "golden_vectors": [
+      {
+        "token": "test-token-123",
+        "digest": "ebd51f8704de3d77da0b941aebb1a59dac97530b4107bb42d7fd6694c7bed7b1"
+      },
+      {
+        "token": "test-token",
+        "digest": "a2a4aab93536d5a79de251d8b7ed20639f1325a084b3e46505e8acb2a455de73"
+      },
+      {
+        "token": "dev-token-change-me",
+        "digest": "7d2f86d6dc221f60bda9152bc4216033f1d977137b5e52468f31fd3cbd16df8e"
+      }
+    ]
+  },
+  "message_max_chars": 12000,
+  "audio": {
+    "input_sample_rate": 16000,
+    "output_sample_rate": 24000,
+    "frame_samples": 512,
+    "frame_bytes": 1024,
+    "frame_duration_ms": 32
+  },
+  "wire_frames": {
+    "client_to_gateway": [
+      "listen_start",
+      "listen_stop",
+      "ping",
+      "playback_drained",
+      "say",
+      "text"
+    ],
+    "gateway_to_client": [
+      "assistant_delta",
+      "assistant_final",
+      "audio_end",
+      "audio_start",
+      "bridge",
+      "cue",
+      "error",
+      "greeting",
+      "pong",
+      "session",
+      "state",
+      "stop_audio",
+      "sync",
+      "transcript",
+      "user_transcript",
+      "vad"
+    ]
+  }
+}

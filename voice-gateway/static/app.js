@@ -1,12 +1,5 @@
 "use strict";
-/* Voice Gateway single-page client. Vanilla JS, no dependencies.
- * Wire contract: see voice_gateway/protocol.py + session.py.
- * Client -> server: listen_start/listen_stop, text, playback_drained, ping,
- *   binary PCM16LE 16 kHz mono mic frames.
- * Server -> client: session/sync/transcript/state/vad/user_transcript/
- *   assistant_delta/assistant_final/cue/audio_start/binary/audio_end/
- *   stop_audio/bridge/error/pong.
- */
+/* Voice Gateway single-page client. Vanilla JS, no dependencies. */
 
 const LS_CONVO = "voiceGateway.conversationId";
 const LS_MODE = "voiceGateway.mode";

@@ -3,14 +3,19 @@
 // Requires Node >= 22.6 (type stripping); no npm packages needed.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   MAX_MESSAGE_CHARS,
   validateMessageContent
 } from '../src/lib/server/message-limit.ts';
 
+const contract = JSON.parse(
+  readFileSync(new URL('../../contracts/voice-contract.json', import.meta.url), 'utf8')
+) as { message_max_chars: number };
+
 describe('validateMessageContent', () => {
-  it('matches the voice gateway 12000-character text cap', () => {
-    assert.equal(MAX_MESSAGE_CHARS, 12_000);
+  it('uses the contract message character cap', () => {
+    assert.equal(MAX_MESSAGE_CHARS, contract.message_max_chars);
   });
 
   it('accepts content at the cap unchanged', () => {
@@ -23,7 +28,7 @@ describe('validateMessageContent', () => {
     assert.equal(result.ok, false);
     if (result.ok) return;
     assert.match(result.error, /too long/i);
-    assert.match(result.error, /12000/);
+    assert.match(result.error, new RegExp(String(contract.message_max_chars)));
     assert.equal('content' in result, false);
   });
 

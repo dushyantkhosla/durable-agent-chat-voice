@@ -3,6 +3,7 @@
 // Requires Node >= 22.6 (type stripping); no npm packages needed.
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   SESSION_COOKIE,
   assertProductionToken,
@@ -11,6 +12,16 @@ import {
   verifyRawToken,
   verifySessionCookie
 } from '../src/lib/server/auth.ts';
+
+const contract = JSON.parse(
+  readFileSync(new URL('../../contracts/voice-contract.json', import.meta.url), 'utf8')
+) as {
+  session_cookie: {
+    name: string;
+    golden_vectors: Array<{ token: string; digest: string }>;
+  };
+};
+const golden = contract.session_cookie.golden_vectors[0]!;
 
 describe('assertProductionToken', () => {
   it('refuses production startup when PWA_AUTH_TOKEN is empty', () => {
@@ -54,9 +65,8 @@ describe('assertProductionToken', () => {
   });
 });
 
-const TOKEN = 'test-token-123';
-// Independent known-good digest: sha256("test-token-123:agent-blueprint-session").
-const TOKEN_COOKIE = 'ebd51f8704de3d77da0b941aebb1a59dac97530b4107bb42d7fd6694c7bed7b1';
+const TOKEN = golden.token;
+const TOKEN_COOKIE = golden.digest;
 const savedEnv = { ...process.env };
 
 function restoreEnv() {
@@ -86,7 +96,7 @@ describe('token verification', () => {
   it('derives the session cookie value from the token, never the raw token', () => {
     assert.equal(sessionCookieValue(), TOKEN_COOKIE);
     assert.notEqual(sessionCookieValue(), TOKEN);
-    assert.equal(SESSION_COOKIE, 'agent_session');
+    assert.equal(SESSION_COOKIE, contract.session_cookie.name);
   });
 
   it('accepts the derived session cookie and rejects raw or wrong cookies', () => {
