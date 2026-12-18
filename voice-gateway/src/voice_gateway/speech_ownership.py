@@ -8,7 +8,24 @@ transport, TTS, bridge, or event loop.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Union
+
+
+class SpeechAction(StrEnum):
+    """The actions the controller can ask its session adapter to execute."""
+
+    STOP_AUDIO = "stop_audio"
+    ABORT_REMOTE = "abort_remote"
+    RESET_CHUNKER = "reset_chunker"
+    CLAIM_TURN = "claim_turn"
+    FLUSH_SPEECH = "flush_speech"
+    REMOTE_IDLE = "remote_idle"
+    SPEAK = "speak"
+    SPEAK_GREETING = "speak_greeting"
+    SUBMIT_STEER = "submit_steer"
+    SUBMIT_NORMAL = "submit_normal"
+    CUE = "cue"
 
 
 @dataclass(frozen=True)
@@ -182,7 +199,19 @@ class SpeechOwnershipController:
         self.continuation_run_key = None
         self.steer_claim = None
 
-    def handle(self, event: Event, *, now: float) -> list[str]:
+    def _stop_or_reset_speech(
+        self, *, output_active: bool, reset_when_quiet: bool = True
+    ) -> list[SpeechAction]:
+        if output_active:
+            self.greeting_active = False
+            self._detach_speech_ownership()
+            return [SpeechAction.STOP_AUDIO]
+        if reset_when_quiet:
+            self._detach_speech_ownership()
+            return [SpeechAction.RESET_CHUNKER]
+        return []
+
+    def handle(self, event: Event, *, now: float) -> list[SpeechAction]:
         if isinstance(event, SessionStarted):
             self.last_text_activity = now
             return []
@@ -207,12 +236,12 @@ class SpeechOwnershipController:
                     self._detach_speech_ownership()
                     detached = True
                 self.continuation_run_key = None
-                return ["reset_chunker"] if detached else []
+                return [SpeechAction.RESET_CHUNKER] if detached else []
             if self.pending_voice is not None and self.owned_run_key is None:
                 self.pending_voice = None
                 self.steer_claim = None
                 self._claim_owned_run(event.run_key, now)
-                return ["claim_turn"]
+                return [SpeechAction.CLAIM_TURN]
             if (
                 event.continuation
                 and self.owned_run_key is None
@@ -221,7 +250,7 @@ class SpeechOwnershipController:
                 self.pending_voice = None
                 self.steer_claim = None
                 self._claim_owned_run(event.run_key, now)
-                return ["claim_turn"]
+                return [SpeechAction.CLAIM_TURN]
             self.continuation_run_key = None
             return []
 
@@ -234,13 +263,13 @@ class SpeechOwnershipController:
                 if self.speakable_generation != event.generation:
                     self.speakable_generation = event.generation
                     self.last_text_activity = now
-                    return ["flush_speech"]
+                    return [SpeechAction.FLUSH_SPEECH]
                 return []
             if self.steer_claim is not None:
                 self.pending_voice = None
                 self._claim_owned_run(event.run_key, now)
                 self.speakable_generation = event.generation
-                return ["claim_turn"]
+                return [SpeechAction.CLAIM_TURN]
             return []
 
         if isinstance(event, TextDelta):
@@ -252,12 +281,12 @@ class SpeechOwnershipController:
             ):
                 return []
             self.last_text_activity = now
-            return ["speak"]
+            return [SpeechAction.SPEAK]
 
         if isinstance(event, RunEnded):
-            actions: list[str] = []
+            actions: list[SpeechAction] = []
             if event.run_key == self.owned_run_key:
-                actions.append("flush_speech")
+                actions.append(SpeechAction.FLUSH_SPEECH)
                 self._detach_speech_ownership()
                 self.continuation_run_key = event.run_key
             if event.run_key == self.remote_run_key:
@@ -265,7 +294,7 @@ class SpeechOwnershipController:
                 self.remote_run_key = None
                 self._abort_sent = False
                 self._steer_requested = False
-                actions.append("remote_idle")
+                actions.append(SpeechAction.REMOTE_IDLE)
             if (
                 self.steer_claim is not None
                 and self.owned_run_key is None
@@ -283,7 +312,7 @@ class SpeechOwnershipController:
                 target_run_key=self.remote_run_key,
                 steer=steer,
             )
-            return ["submit_steer"] if steer else ["submit_normal"]
+            return [SpeechAction.SUBMIT_STEER] if steer else [SpeechAction.SUBMIT_NORMAL]
 
         if isinstance(event, VoiceSubmitAdmitted):
             pending = self.pending_voice
@@ -330,47 +359,31 @@ class SpeechOwnershipController:
                     self._steer_requested = True
             self.pending_voice = None
             self.steer_claim = None
-            actions = ["stop_audio"] if event.output_active else []
-            if event.output_active:
-                self.greeting_active = False
-                self._detach_speech_ownership()
-            else:
-                self._detach_speech_ownership()
-                actions.append("reset_chunker")
+            actions = self._stop_or_reset_speech(output_active=event.output_active)
             if abort_action:
-                actions.append("abort_remote")
+                actions.append(SpeechAction.ABORT_REMOTE)
             return actions
 
         if isinstance(event, GreetingRequested):
             self.greeting_active = True
-            return ["speak_greeting"]
+            return [SpeechAction.SPEAK_GREETING]
 
         if isinstance(event, OutputFinished):
             self.greeting_active = False
             return []
 
         if isinstance(event, SayRequested):
-            actions = []
-            if event.output_active:
-                actions.append("stop_audio")
-                self.greeting_active = False
-                self._detach_speech_ownership()
+            actions = self._stop_or_reset_speech(
+                output_active=event.output_active, reset_when_quiet=False
+            )
             if self.remote_active and self.mode == "interrupt":
-                actions.append("abort_remote")
+                actions.append(SpeechAction.ABORT_REMOTE)
             return actions
 
         if isinstance(event, TextRequested):
             self.pending_voice = None
             self.steer_claim = None
-            actions = []
-            if event.output_active:
-                actions.append("stop_audio")
-                self.greeting_active = False
-                self._detach_speech_ownership()
-            else:
-                self._detach_speech_ownership()
-                actions.append("reset_chunker")
-            return actions
+            return self._stop_or_reset_speech(output_active=event.output_active)
 
         if isinstance(event, SessionClosed):
             self.greeting_active = False
@@ -387,6 +400,6 @@ class SpeechOwnershipController:
             ):
                 return []
             self.cue_spoken = True
-            return ["cue"]
+            return [SpeechAction.CUE]
 
         raise TypeError(f"Unsupported speech ownership event: {event!r}")

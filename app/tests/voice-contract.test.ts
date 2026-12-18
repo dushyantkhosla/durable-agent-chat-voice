@@ -90,6 +90,11 @@ describe('voice contract: browser audio constants', () => {
     assert.deepEqual(sampleRateConfigs, [inputRate, outputRate]);
     assert.ok(source.includes(`const sampleRate = this.micCtx?.sampleRate ?? ${inputRate};`));
     assert.ok(source.includes(`resampleLinear(samples, sampleRate, ${inputRate})`));
+    assert.ok(
+      source.includes(
+        `const mono = sampleRate === ${inputRate} ? samples : this.resampleLinear(samples, sampleRate, ${inputRate});`
+      )
+    );
     assert.ok(source.includes(`sample_rate: Number(frame.sample_rate ?? ${outputRate})`));
   });
 
