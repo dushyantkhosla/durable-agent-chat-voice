@@ -24,6 +24,7 @@ from .downloads import ensure_cached_file, revision_kwargs
 log = logging.getLogger(__name__)
 
 MLX_KOKORO_MODEL = "mlx-community/Kokoro-82M-bf16"
+OUTPUT_SAMPLE_RATE = 24000
 
 
 class TTSEngine(Protocol):
@@ -46,7 +47,7 @@ class _KokoroBase:
         self._impl: Any = None
         self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
-        self._sample_rate = 24000
+        self._sample_rate = OUTPUT_SAMPLE_RATE
 
     @property
     def sample_rate(self) -> int:
@@ -122,7 +123,7 @@ class MLXKokoroTTS(_KokoroBase):
         import mlx.core as mx
 
         chunks: list[np.ndarray] = []
-        sr = 24000
+        sr = OUTPUT_SAMPLE_RATE
         try:
             for result in self._impl.generate(
                 text=text,
@@ -199,7 +200,7 @@ class OnnxKokoroTTS(_KokoroBase):
         arr = np.asarray(samples, dtype=np.float32).reshape(-1)
         if arr.size == 0:
             return b""
-        self._sample_rate = int(sr) or 24000
+        self._sample_rate = int(sr) or OUTPUT_SAMPLE_RATE
         return float32_to_pcm16le(arr)
 
 
@@ -209,7 +210,7 @@ class FakeTTSEngine:
     name = "fake-tts"
     model = "fake"
 
-    def __init__(self, sample_rate: int = 24000, delay: float = 0.0, seconds_per_word: float = 0.06) -> None:
+    def __init__(self, sample_rate: int = OUTPUT_SAMPLE_RATE, delay: float = 0.0, seconds_per_word: float = 0.06) -> None:
         self.sample_rate = sample_rate
         self.delay = delay
         self.seconds_per_word = seconds_per_word
@@ -239,7 +240,7 @@ class FakeTTSEngine:
 def create_tts_engine(settings: Settings) -> TTSEngine:
     engine = settings.resolved_tts_engine()
     if engine == "fake":
-        return FakeTTSEngine(sample_rate=settings.output_sample_rate)
+        return FakeTTSEngine(sample_rate=OUTPUT_SAMPLE_RATE)
     if engine == "mlx":
         return MLXKokoroTTS(
             model=settings.tts_model or MLX_KOKORO_MODEL,
