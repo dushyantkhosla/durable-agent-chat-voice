@@ -3,6 +3,11 @@ import { extname, join, relative, resolve, sep } from 'node:path';
 
 export const WORKSPACE_DIR = process.env.WORKSPACE_DIR ?? '/workspace';
 export const ARTIFACTS_DIR = join(WORKSPACE_DIR, 'artifacts');
+export const MAX_ARTIFACT_BYTES = 100 * 1024 * 1024;
+
+export function exceedsArtifactSizeCap(size: number): boolean {
+  return size > MAX_ARTIFACT_BYTES;
+}
 
 const ARTIFACT_MIME: Record<string, string> = {
   '.pdf': 'application/pdf',

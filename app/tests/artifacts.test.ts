@@ -2,7 +2,7 @@
 // Run from the repo root: node --experimental-strip-types --test app/tests/artifacts.test.ts
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -158,6 +158,42 @@ describe('artifact route headers by type', () => {
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
   });
 
+  it('streams a large artifact with content-length from stat without buffering it', async () => {
+    const size = 32 * 1024 * 1024;
+    const handle = await open(join(artifactsDir, 'large.bin'), 'w');
+    await handle.truncate(size);
+    await handle.close();
+
+    const before = process.memoryUsage().arrayBuffers;
+    const response = await route.GET(artifactRequest('large.bin'));
+    const buffered = process.memoryUsage().arrayBuffers - before;
+
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-length'), String(size));
+    assert.equal(response.headers.get('content-type'), 'application/octet-stream');
+    assert.ok(response.body instanceof ReadableStream);
+    assert.ok(
+      buffered < 8 * 1024 * 1024,
+      `route returned after buffering ${buffered} bytes of a ${size}-byte file`
+    );
+
+    const reader = response.body.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    assert.ok((first.value?.byteLength ?? 0) > 0);
+    await reader.cancel();
+  });
+
+  it('rejects artifacts above the size cap with 413', async () => {
+    const handle = await open(join(artifactsDir, 'huge.bin'), 'w');
+    await handle.truncate(artifacts.MAX_ARTIFACT_BYTES + 1);
+    await handle.close();
+
+    const response = await route.GET(artifactRequest('huge.bin'));
+    assert.equal(response.status, 413);
+    assert.match(await response.text(), /too large/i);
+  });
+
   it('rejects traversal and symlink escape attempts', async () => {
     await writeFile(join(workspaceDir, 'secret.txt'), 'outside secret');
     const traversal = await route.GET(artifactRequest('../secret.txt'));
@@ -176,6 +212,15 @@ describe('artifact route headers by type', () => {
 
     const missing = await route.GET(artifactRequest('does-not-exist.txt'));
     assert.equal(missing.status, 404);
+  });
+});
+
+describe('artifact size cap', () => {
+  it('allows files up to the cap and rejects anything above it', () => {
+    assert.equal(artifacts.MAX_ARTIFACT_BYTES, 100 * 1024 * 1024);
+    assert.equal(artifacts.exceedsArtifactSizeCap(0), false);
+    assert.equal(artifacts.exceedsArtifactSizeCap(artifacts.MAX_ARTIFACT_BYTES), false);
+    assert.equal(artifacts.exceedsArtifactSizeCap(artifacts.MAX_ARTIFACT_BYTES + 1), true);
   });
 });
 
