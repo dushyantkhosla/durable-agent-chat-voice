@@ -82,4 +82,21 @@ describe('listConversations', () => {
     assert.ok(ascendingLimits.every((limit) => limit <= 10), `small pages requested (got ${ascendingLimits})`);
     assert.ok(!ascendingLimits.includes(100), 'no fixed-100 read');
   });
+
+  it('truncates long titles at 80 chars and falls back to New conversation', async () => {
+    const longTitle = 'x'.repeat(100);
+    const conversations = [
+      conversation(1, [{ role: 'user', content: longTitle, timestamp: 10 }]),
+      conversation(2, [{ role: 'assistant', content: 'only assistant', timestamp: 10 }]),
+      conversation(3, [{ role: 'user', content: '   \n  ', timestamp: 10 }])
+    ];
+    const { runtime } = makeRuntime(conversations);
+    const summaries = await listConversations(runtime);
+    // Ties on updatedAt fall back to newer id first.
+    assert.deepEqual(summaries.map((s) => Number(s.id)), [3, 2, 1]);
+    const byId = new Map(summaries.map((s) => [Number(s.id), s.title]));
+    assert.equal(byId.get(1), `${'x'.repeat(77)}…`);
+    assert.equal(byId.get(2), 'New conversation');
+    assert.equal(byId.get(3), 'New conversation');
+  });
 });
