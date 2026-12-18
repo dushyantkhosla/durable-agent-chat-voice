@@ -19,6 +19,7 @@ import { obj } from '@earendil-works/pi-schema';
 import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
 import { discoverWorkspaceForRender, renderDiscovery } from './discovery';
 import { loadWorkspaceExtensions } from './loader';
+import { memoizeRetryable } from './memoize';
 import { createMemoryTools, MemoryDoc, renderMemory } from './memory';
 import { closePythonPool, createPythonTool } from './python';
 
@@ -48,7 +49,7 @@ export type AgentRuntime = {
 
 let harnessRef: Harness | undefined;
 let codemodeSandboxRef: CodemodeSandbox | undefined;
-let runtimePromise: Promise<AgentRuntime> | undefined;
+const getRetryableRuntime = memoizeRetryable(initializeRuntime);
 let shutdownPromise: Promise<void> | undefined;
 
 function ensureBinOnPath(workspaceDir: string): string {
@@ -63,8 +64,7 @@ function ensureBinOnPath(workspaceDir: string): string {
  * process (SvelteKit adapter-node) is the only opener of /data/agent.sqlite.
  */
 export function getRuntime(): Promise<AgentRuntime> {
-  runtimePromise ??= initializeRuntime();
-  return runtimePromise;
+  return getRetryableRuntime();
 }
 
 async function initializeRuntime(): Promise<AgentRuntime> {
