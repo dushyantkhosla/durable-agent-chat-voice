@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from voice_gateway import audio_vad, protocol
+from voice_gateway import audio_vad, protocol, tts
 from voice_gateway import server as gateway_server
 from voice_gateway.audio_vad import FakeVad
 from voice_gateway.config import Settings
@@ -116,20 +116,35 @@ def test_audio_constants_match_gateway_modules() -> None:
     assert audio_vad.FRAME_BYTES == audio["frame_bytes"]
     assert audio_vad.FRAME_MS == audio["frame_duration_ms"]
     assert audio_vad.INPUT_SAMPLE_RATE == audio["input_sample_rate"]
+    assert tts.OUTPUT_SAMPLE_RATE == audio["output_sample_rate"]
     assert protocol.INPUT_FRAME_SAMPLES == audio["frame_samples"]
 
-    defaults = Settings(pi_durable_url="http://unused")
-    assert defaults.input_sample_rate == audio["input_sample_rate"]
-    assert defaults.output_sample_rate == audio["output_sample_rate"]
     assert FakeTTSEngine().sample_rate == audio["output_sample_rate"]
     fake_tts = create_tts_engine(Settings(pi_durable_url="http://unused", tts_engine="fake"))
     assert fake_tts.sample_rate == audio["output_sample_rate"]
 
 
-def test_health_and_config_advertise_contract_audio_values() -> None:
+def test_health_and_config_advertise_contract_audio_values(monkeypatch) -> None:
     audio = CONTRACT["audio"]
     expected_rates = {"input": audio["input_sample_rate"], "output": audio["output_sample_rate"]}
-    with TestClient(_app()) as client:
+    monkeypatch.setenv("INPUT_SAMPLE_RATE", "8000")
+    monkeypatch.setenv("OUTPUT_SAMPLE_RATE", "48000")
+    settings = Settings.from_env().with_overrides(
+        mock_agent=True,
+        pi_durable_url="http://unused",
+        slow_cue_enabled=False,
+        vad_min_speech_ms=64,
+        vad_min_silence_ms=96,
+        vad_pre_roll_ms=32,
+    )
+    app = create_app(
+        settings,
+        bridge=MockAgentBridge(tool_delay=0.0, delta_delay=0.001),
+        stt=FakeSTTEngine(),
+        tts=FakeTTSEngine(),
+        vad_factory=lambda: FakeVad(threshold=0.02),
+    )
+    with TestClient(app) as client:
         config = client.get("/api/config").json()
         assert config["sample_rates"] == expected_rates
         assert config["input_frame_ms"] == audio["frame_duration_ms"]
@@ -156,6 +171,19 @@ def test_gateway_wire_frame_types_match_contract() -> None:
             if not value.startswith("_")
         )
     assert outbound == set(wire["gateway_to_client"])
+
+
+def test_compose_passes_canonical_token_and_legacy_alias_to_gateway() -> None:
+    compose = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text()
+    assert "PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}" in compose
+    assert "PI_DURABLE_TOKEN: ${PI_DURABLE_TOKEN:-}" in compose
+
+
+def test_env_example_names_canonical_token_and_legacy_alias() -> None:
+    env_example = (Path(__file__).resolve().parents[1] / ".env.example").read_text()
+    assert re.search(r"^PWA_AUTH_TOKEN=\S+", env_example, re.MULTILINE)
+    assert "legacy alias" in env_example.lower()
+    assert "PI_DURABLE_TOKEN" in env_example
 
 
 def test_standalone_ui_wire_types_match_contract() -> None:

@@ -67,7 +67,7 @@ cd voice-gateway
 cp .env.example .env
 # Edit .env:
 #   PI_DURABLE_URL=http://127.0.0.1:3000
-#   PI_DURABLE_TOKEN=<the PWA_AUTH_TOKEN of that Pi Durable>
+#   PWA_AUTH_TOKEN=<the PWA_AUTH_TOKEN of that Pi Durable>
 #   TTS_VOICE=af_heart          # optional Kokoro voice
 uv sync --extra mlx --extra dev
 uv run voice-gateway
@@ -121,7 +121,8 @@ docker network create agent-net 2>/dev/null || true
 # 3. Configure and start the gateway (no host port; internal to agent-net).
 cd voice-gateway
 cp .env.example .env
-# Edit .env: set PI_DURABLE_TOKEN to Pi Durable's PWA_AUTH_TOKEN.
+# Edit .env: set PWA_AUTH_TOKEN to Pi Durable's PWA_AUTH_TOKEN.
+# Existing PI_DURABLE_TOKEN values keep working as a legacy alias.
 # PI_DURABLE_URL defaults to http://agent-blueprint:3000.
 docker compose up -d --build
 docker compose logs -f voice-gateway
@@ -188,7 +189,7 @@ volume:
 
 ```bash
 cd voice-gateway
-# .env: set PI_DURABLE_TOKEN and keep PI_DURABLE_URL for the sidecar's upstream.
+# .env: set PWA_AUTH_TOKEN and keep PI_DURABLE_URL for the sidecar's upstream.
 PI_DURABLE_SOCKET=/run/pi-durable/pi.sock docker compose --profile socket up -d
 docker compose ps                         # voice-gateway + voice-gateway-pi-socket
 ```
@@ -318,14 +319,16 @@ Use settings/env overrides for other voices/languages; the adapters are delibera
 
 ## Configuration
 
-All settings are environment variables; `.env.example` is the complete annotated list. Important ones:
+All settings are environment variables; `.env.example` is the complete annotated list. Audio sample rates
+and framing are fixed by the Voice contract (16 kHz / 32 ms input, 24 kHz output), not configuration;
+legacy `INPUT_SAMPLE_RATE` / `OUTPUT_SAMPLE_RATE` environment variables are ignored. Important ones:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `VOICE_GATEWAY_HOST` / `VOICE_GATEWAY_PORT` | `127.0.0.1` / `8000` | Native/standalone bind address/port. Integrated Compose publishes no gateway host port; the Caddy `web` service on port 3000 proxies `/voice`. `compose.standalone.yaml` maps `${VOICE_GATEWAY_PORT}:8000` on loopback for gateway-only development. |
 | `PI_DURABLE_URL` | `http://127.0.0.1:3000` native, `http://agent-blueprint:3000` Compose | Pi Durable HTTP base URL. |
 | `PI_DURABLE_SOCKET` | unset | Mounted Unix socket path; when set, the same REST/SSE API is used over UDS instead of TCP. |
-| `PI_DURABLE_TOKEN` | falls back to `PWA_AUTH_TOKEN` | Bearer token for Pi Durable. Never sent to the browser. |
+| `PWA_AUTH_TOKEN` | falls back to legacy alias `PI_DURABLE_TOKEN` | Canonical session token; set it to Pi Durable's `PWA_AUTH_TOKEN`. Never sent to the browser. `PI_DURABLE_TOKEN` is still accepted as an alias when `PWA_AUTH_TOKEN` is unset, and `PWA_AUTH_TOKEN` wins when both differ. |
 | `MOCK_AGENT` / `--mock-agent` | `false` | Use the in-process deterministic agent. CLI flag wins. |
 | `MOCK_TOOL_DELAY` | `2.2` | Simulated slow tool delay for mock turns that save facts or ask it to think slowly. |
 | `STT_ENGINE`, `TTS_ENGINE` | `auto` | `auto`, `mlx`, `onnx`, or `fake`. `auto` picks MLX on Apple Silicon macOS and ONNX elsewhere. |
@@ -343,8 +346,10 @@ All settings are environment variables; `.env.example` is the complete annotated
 | `MAX_CHUNK_CHARS` | `320` | Upper bound for a sanitized TTS chunk. |
 | `MAX_SPOKEN_WORDS`, `SPEECH_BUDGET_OFFER_TEXT` | `90`, `Want me to go on?` | Per-turn spoken-answer ceiling backstop (0 disables) and its fallback offer. |
 
-`GET /api/config` exposes only non-sensitive presentation settings. `GET /api/health` reports the
-gateway, agent reachability, and engine load state (it does not load models).
+`GET /api/config` exposes only non-sensitive presentation settings. Both `/api/config` and
+`/api/health` report the fixed contract `sample_rates` (`{"input": 16000, "output": 24000}`), and
+`/api/config` reports `input_frame_ms` (`32`); `GET /api/health` reports the gateway, agent
+reachability, and engine load state (it does not load models).
 
 ## HTTP and WebSocket surface
 
@@ -486,7 +491,8 @@ same-origin through Caddy (`/voice` → `voice-gateway:8000`); no page or consol
   TLS and enforce authentication at that edge proxy (browsers also require a secure context for microphone
   access outside localhost).
 - The standalone gateway override binds 8000 to loopback and has no browser login of its own.
-- The Pi Durable bearer token is read from the environment and used only by the server-side bridge.
+- The Pi Durable bearer token is read from `PWA_AUTH_TOKEN` (legacy alias `PI_DURABLE_TOKEN` when unset)
+  and used only by the server-side bridge.
 - Microphone audio, TTS audio, transcripts in flight, and session state live in memory only. Nothing is
   written to SQLite or disk by the gateway; only model files are cached.
 - Gateway restarts drop live WebSockets and current audio. They do not abort Pi Durable runs, delete
@@ -500,7 +506,7 @@ same-origin through Caddy (`/voice` → `voice-gateway:8000`); no page or consol
 
 | Symptom | Check |
 |---|---|
-| `401` / agent unauthorized | `PI_DURABLE_TOKEN` must equal Pi Durable's `PWA_AUTH_TOKEN`. Compose's `.env` is `voice-gateway/.env`, not the root `.env`. |
+| `401` / agent unauthorized | `PWA_AUTH_TOKEN` must equal Pi Durable's `PWA_AUTH_TOKEN` (legacy alias `PI_DURABLE_TOKEN` is still accepted when unset). Compose's `.env` is `voice-gateway/.env`, not the root `.env`. |
 | Compose: network `agent-net` not found | `docker network create agent-net`; the root Compose file joins `agent-blueprint` automatically. For a separately managed Pi Durable container, attach it once with `docker network connect`. |
 | Compose: host `agent-blueprint` not found | Start Pi Durable from the repository root Compose file, or set `PI_DURABLE_URL=http://<container-name>:3000` for an external container. |
 | Voice control says unavailable / `conversation_in_use` | Make sure `voice-gateway` is running in `voice-gateway/`; close any other voice-enabled tab for that conversation, wait for cleanup, then toggle Voice off/on. Text still works while voice is unavailable. |

@@ -63,6 +63,21 @@ describe('assertProductionToken', () => {
       assertProductionToken({ NODE_ENV: 'development', PWA_AUTH_TOKEN: 'dev-token-change-me' })
     );
   });
+
+  it('refuses production startup when only the legacy gateway alias is set', () => {
+    assert.throws(
+      () =>
+        assertProductionToken({
+          NODE_ENV: 'production',
+          PI_DURABLE_TOKEN: 'a-real-secret'
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /PWA_AUTH_TOKEN/);
+        return true;
+      }
+    );
+  });
 });
 
 const TOKEN = golden.token;
@@ -70,7 +85,7 @@ const TOKEN_COOKIE = golden.digest;
 const savedEnv = { ...process.env };
 
 function restoreEnv() {
-  for (const key of ['NODE_ENV', 'PWA_AUTH_TOKEN', 'COOKIE_SECURE'] as const) {
+  for (const key of ['NODE_ENV', 'PWA_AUTH_TOKEN', 'PI_DURABLE_TOKEN', 'COOKIE_SECURE'] as const) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
   }
@@ -104,6 +119,35 @@ describe('token verification', () => {
     assert.equal(verifySessionCookie(TOKEN), false);
     assert.equal(verifySessionCookie('deadbeef'), false);
     assert.equal(verifySessionCookie(undefined), false);
+  });
+});
+
+describe('canonical PWA_AUTH_TOKEN naming', () => {
+  beforeEach(() => {
+    process.env.NODE_ENV = 'test';
+    delete process.env.PI_DURABLE_TOKEN;
+  });
+  afterEach(restoreEnv);
+
+  it('logs in with only PWA_AUTH_TOKEN set and derives the contract session cookie', () => {
+    process.env.PWA_AUTH_TOKEN = TOKEN;
+    assert.equal(verifyRawToken(TOKEN), true);
+    assert.equal(sessionCookieValue(), TOKEN_COOKIE);
+    assert.equal(verifySessionCookie(sessionCookieValue()), true);
+  });
+
+  it('prefers PWA_AUTH_TOKEN when a conflicting PI_DURABLE_TOKEN alias is also set', () => {
+    process.env.PWA_AUTH_TOKEN = TOKEN;
+    process.env.PI_DURABLE_TOKEN = 'legacy-token';
+    assert.equal(verifyRawToken(TOKEN), true);
+    assert.equal(verifyRawToken('legacy-token'), false);
+    assert.equal(sessionCookieValue(), TOKEN_COOKIE);
+  });
+
+  it('does not fall back to the legacy gateway alias when PWA_AUTH_TOKEN is unset', () => {
+    delete process.env.PWA_AUTH_TOKEN;
+    process.env.PI_DURABLE_TOKEN = TOKEN;
+    assert.equal(verifyRawToken(TOKEN), false);
   });
 });
 

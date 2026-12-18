@@ -28,6 +28,14 @@ _GOLDEN_COOKIE = next(
 TEST_AUTH_TOKEN = _GOLDEN_COOKIE["token"]
 TEST_AUTH_COOKIE = f"{_CONTRACT['session_cookie']['name']}={_GOLDEN_COOKIE['digest']}"
 AUTH_HEADERS = {"cookie": TEST_AUTH_COOKIE}
+_OTHER_GOLDEN = next(
+    vector
+    for vector in _CONTRACT["session_cookie"]["golden_vectors"]
+    if vector["token"] == "test-token-123"
+)
+OTHER_AUTH_HEADERS = {
+    "cookie": f"{_CONTRACT['session_cookie']['name']}={_OTHER_GOLDEN['digest']}"
+}
 
 
 def make_app(
@@ -55,6 +63,28 @@ def make_app(
         vad_factory=lambda: FakeVad(threshold=0.02),
     )
     return app, bridge
+
+
+def make_env_app(
+    monkeypatch,
+    *,
+    canonical: str | None,
+    legacy: str | None,
+):
+    for name, value in (("PWA_AUTH_TOKEN", canonical), ("PI_DURABLE_TOKEN", legacy)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MOCK_AGENT", raising=False)
+    settings = Settings.from_env()
+    return create_app(
+        settings,
+        bridge=MockAgentBridge(tool_delay=0.0, delta_delay=0.001),
+        stt=FakeSTTEngine(),
+        tts=FakeTTSEngine(),
+        vad_factory=lambda: FakeVad(threshold=0.02),
+    )
 
 
 def ws_receive_json(ws) -> dict:
@@ -183,7 +213,35 @@ def test_token_unset_outside_mock_mode_logs_startup_warning(caplog) -> None:
     with caplog.at_level("WARNING", logger="voice_gateway"):
         with TestClient(app):
             pass
+    assert "PWA_AUTH_TOKEN" in caplog.text
     assert "PI_DURABLE_TOKEN" in caplog.text
+
+
+def test_canonical_env_token_accepts_contract_cookie(monkeypatch) -> None:
+    app = make_env_app(monkeypatch, canonical=TEST_AUTH_TOKEN, legacy=None)
+    with TestClient(app) as client:
+        assert client.get("/api/conversations", headers=AUTH_HEADERS).status_code == 200
+        assert client.get("/api/conversations", headers=OTHER_AUTH_HEADERS).status_code == 401
+
+
+def test_legacy_env_token_still_authenticates(monkeypatch) -> None:
+    app = make_env_app(monkeypatch, canonical=None, legacy=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        assert client.get("/api/conversations", headers=AUTH_HEADERS).status_code == 200
+
+
+def test_canonical_env_token_wins_over_legacy_alias_when_both_set(monkeypatch) -> None:
+    app = make_env_app(monkeypatch, canonical=TEST_AUTH_TOKEN, legacy=_OTHER_GOLDEN["token"])
+    with TestClient(app) as client:
+        assert client.get("/api/conversations", headers=AUTH_HEADERS).status_code == 200
+        assert client.get("/api/conversations", headers=OTHER_AUTH_HEADERS).status_code == 401
+
+
+def test_env_without_token_fails_closed_outside_mock_mode(monkeypatch) -> None:
+    app = make_env_app(monkeypatch, canonical=None, legacy=None)
+    with TestClient(app) as client:
+        assert client.get("/api/conversations", headers=AUTH_HEADERS).status_code == 401
+        assert client.get("/api/health").status_code == 200
 
 
 def test_authenticated_websocket_accepts_voice_text_turn() -> None:
