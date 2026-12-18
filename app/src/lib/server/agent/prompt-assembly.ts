@@ -12,19 +12,18 @@ export const PROMPT_BUDGET_CHARS = 40_000;
 export const PROMPT_SECTION_NAMES = ['soul', 'available_tools_and_skills', 'current_state'] as const;
 export type PromptSectionName = (typeof PROMPT_SECTION_NAMES)[number];
 
-export type PromptSectionOutput = {
-  readonly name: PromptSectionName;
-  readonly text: string | undefined;
-};
-
-export type PromptRenderResult = {
-  readonly sections: readonly PromptSectionOutput[];
-  readonly failures: ReadonlyMap<PromptSectionName, unknown>;
-};
-
 export type MemorySnapshot = Readonly<MemoryState>;
 
-export type PromptAssemblyOptions<Input, Context> = {
+export type PromptSectionAdapter<Input, Context> = {
+  readonly name: PromptSectionName;
+  render(input: Input, context: Context): Promise<string | undefined>;
+};
+
+export type PromptAssembly<Input, Context> = {
+  readonly sections: readonly PromptSectionAdapter<Input, Context>[];
+};
+
+export type PromptAssemblyOptions<Input extends object, Context> = {
   workspaceDir: string;
   readMemorySnapshot: (
     input: Input,
@@ -33,22 +32,23 @@ export type PromptAssemblyOptions<Input, Context> = {
   discover?: (workspaceDir: string) => Promise<WorkspaceDiscovery>;
 };
 
-export type PromptSectionAdapter<Input, Context> = {
-  readonly name: PromptSectionName;
-  render(input: Input, context: Context): Promise<string | undefined>;
+type PromptRenderOutcome = {
+  readonly sections: ReadonlyMap<PromptSectionName, string | undefined>;
+  readonly failures: ReadonlyMap<PromptSectionName, unknown>;
 };
 
-export type PromptAssembly<Input, Context> = {
-  render(input: Input, context?: Context): Promise<PromptRenderResult>;
-  readonly sections: readonly PromptSectionAdapter<Input, Context>[];
-};
-
-export function createPromptAssembly<Input = undefined, Context = undefined>(
+/**
+ * Sections are adapters over one per-render outcome keyed by the input object:
+ * separate adapters called for the same input share a single discovery scan
+ * and budget; a new input starts a fresh render. Each adapter throws only its
+ * own section failure, so callers keep per-section failure isolation.
+ */
+export function createPromptAssembly<Input extends object, Context>(
   options: PromptAssemblyOptions<Input, Context>
 ): PromptAssembly<Input, Context> {
   const discover = options.discover ?? discoverWorkspace;
 
-  async function run(input: Input, context: Context): Promise<PromptRenderResult> {
+  async function run(input: Input, context: Context): Promise<PromptRenderOutcome> {
     let remaining = PROMPT_BUDGET_CHARS;
     function fitSection(section: PromptSectionName, text: string | undefined): string | undefined {
       if (text === undefined || text.length === 0) return text;
@@ -65,7 +65,7 @@ export function createPromptAssembly<Input = undefined, Context = undefined>(
       return kept || undefined;
     }
 
-    const sections: PromptSectionOutput[] = [];
+    const sections = new Map<PromptSectionName, string | undefined>();
     const failures = new Map<PromptSectionName, unknown>();
 
     let discovery: WorkspaceDiscovery | undefined;
@@ -83,10 +83,10 @@ export function createPromptAssembly<Input = undefined, Context = undefined>(
       render: () => Promise<string | undefined> | string | undefined
     ): Promise<void> {
       try {
-        sections.push({ name, text: fitSection(name, await render()) });
+        sections.set(name, fitSection(name, await render()));
       } catch (error) {
         failures.set(name, error);
-        sections.push({ name, text: undefined });
+        sections.set(name, undefined);
       }
     }
 
@@ -105,14 +105,13 @@ export function createPromptAssembly<Input = undefined, Context = undefined>(
     return { sections, failures };
   }
 
-  const renderCache = new WeakMap<object, Promise<PromptRenderResult>>();
+  const renderCache = new WeakMap<object, Promise<PromptRenderOutcome>>();
 
-  function renderFor(input: Input, context: Context): Promise<PromptRenderResult> {
-    const key = input as object;
-    let pending = renderCache.get(key);
+  function renderFor(input: Input, context: Context): Promise<PromptRenderOutcome> {
+    let pending = renderCache.get(input);
     if (!pending) {
       pending = run(input, context);
-      renderCache.set(key, pending);
+      renderCache.set(input, pending);
     }
     return pending;
   }
@@ -122,14 +121,9 @@ export function createPromptAssembly<Input = undefined, Context = undefined>(
     async render(input: Input, context: Context): Promise<string | undefined> {
       const result = await renderFor(input, context);
       if (result.failures.has(name)) throw result.failures.get(name);
-      return result.sections.find((section) => section.name === name)?.text;
+      return result.sections.get(name);
     }
   }));
 
-  return {
-    render(input: Input, context?: Context): Promise<PromptRenderResult> {
-      return run(input, context as Context);
-    },
-    sections
-  };
+  return { sections };
 }
