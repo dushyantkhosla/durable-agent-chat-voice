@@ -9,12 +9,18 @@ from __future__ import annotations
 from voice_gateway.speech_ownership import (
     CueTick,
     GenerationStarted,
+    GreetingRequested,
+    OutputFinished,
     RunEnded,
     RunStarted,
+    SayRequested,
+    SessionClosed,
     SessionStarted,
     SnapshotReceived,
+    SpeechOnset,
     SpeechOwnershipController,
     TextDelta,
+    TextRequested,
     TranscriptReady,
 )
 
@@ -124,3 +130,129 @@ def test_cue_requires_owned_active_matching_run_idle_output_and_elapsed_delay() 
     assert mismatched.owned_run_key == "run-1"
     assert mismatched.remote_active is False
     assert mismatched.handle(CueTick(delay=2.0, output_active=False), now=20.0) == []
+
+
+def test_greeting_suppresses_barge_in_until_it_finishes() -> None:
+    controller = SpeechOwnershipController("interrupt")
+    assert controller.handle(GreetingRequested(), now=1.0) == ["speak_greeting"]
+    assert controller.greeting_active is True
+
+    assert controller.handle(SpeechOnset(output_active=True), now=1.1) == []
+    assert controller.greeting_active is True
+    assert controller.owned_run_key is None
+    assert controller.pending_voice is None
+    assert controller.steer_claim is None
+
+    assert controller.handle(OutputFinished(), now=2.0) == []
+    assert controller.greeting_active is False
+    assert controller.handle(SpeechOnset(output_active=True), now=2.1) == ["stop_audio"]
+
+
+def test_greeting_is_cleared_by_claim_stop_and_session_close() -> None:
+    flushed = SpeechOwnershipController()
+    assert flushed.handle(GreetingRequested(), now=1.0) == ["speak_greeting"]
+    assert flushed.handle(SayRequested(output_active=True), now=1.1) == ["stop_audio"]
+    assert flushed.greeting_active is False
+
+    claimed = SpeechOwnershipController()
+    assert claimed.handle(GreetingRequested(), now=1.0) == ["speak_greeting"]
+    assert claimed.handle(TranscriptReady(token=1), now=1.1) == ["submit_normal"]
+    assert claimed.handle(RunStarted(run_key="run-1"), now=1.2) == ["claim_turn"]
+    assert claimed.greeting_active is False
+
+    closed = SpeechOwnershipController()
+    assert closed.handle(GreetingRequested(), now=1.0) == ["speak_greeting"]
+    assert closed.handle(SessionClosed(), now=1.1) == []
+    assert closed.greeting_active is False
+
+
+def test_interrupt_barge_in_stops_audio_and_aborts_once_per_onset() -> None:
+    controller = SpeechOwnershipController("interrupt")
+    _start_owned(controller, now=10.0)
+
+    assert controller.handle(SpeechOnset(output_active=True), now=11.0) == [
+        "stop_audio",
+        "abort_remote",
+    ]
+    assert controller.owned_run_key is None
+    assert controller.speakable_generation is None
+    assert controller.remote_active is True
+    assert controller.handle(SpeechOnset(output_active=True), now=12.0) == ["stop_audio"]
+    assert controller.handle(RunEnded(run_key="run-1"), now=13.0) == ["remote_idle"]
+
+
+def test_interrupt_onset_without_output_detaches_and_aborts() -> None:
+    controller = SpeechOwnershipController("interrupt")
+    _start_owned(controller, now=10.0)
+    assert controller.handle(SpeechOnset(output_active=False), now=11.0) == [
+        "reset_chunker",
+        "abort_remote",
+    ]
+    assert controller.owned_run_key is None
+    assert controller.remote_active is True
+
+
+def test_tail_audio_barge_in_stops_without_abort_or_remote_activity() -> None:
+    controller = SpeechOwnershipController("interrupt")
+    assert controller.handle(SessionStarted(), now=0.0) == []
+    assert controller.handle(SpeechOnset(output_active=True), now=1.0) == ["stop_audio"]
+    assert controller.handle(SpeechOnset(output_active=False), now=2.0) == []
+    assert controller.remote_active is False
+
+
+def test_steer_onset_requests_steer_once_while_remote_run_is_active() -> None:
+    controller = SpeechOwnershipController("steer")
+    _start_owned(controller, now=10.0)
+    assert controller.handle(SpeechOnset(output_active=False), now=11.0) == ["reset_chunker"]
+    assert controller.owned_run_key is None
+    assert controller.handle(TranscriptReady(token=2), now=12.0) == ["submit_steer"]
+    assert controller.handle(TranscriptReady(token=3), now=13.0) == ["submit_normal"]
+
+    ended = SpeechOwnershipController("steer")
+    _start_owned(ended, now=10.0)
+    assert ended.handle(SpeechOnset(output_active=False), now=11.0) == ["reset_chunker"]
+    assert ended.handle(RunEnded(run_key="run-1"), now=12.0) == ["remote_idle"]
+    assert ended.handle(TranscriptReady(token=2), now=13.0) == ["submit_normal"]
+
+
+def test_say_and_text_prompts_apply_their_distinct_flush_and_abort_rules() -> None:
+    text_loud = SpeechOwnershipController("interrupt")
+    _start_owned(text_loud, now=10.0)
+    assert text_loud.handle(TextRequested(output_active=True), now=11.0) == ["stop_audio"]
+    assert text_loud.owned_run_key is None
+    assert text_loud.remote_active is True
+
+    text_quiet = SpeechOwnershipController("interrupt")
+    _start_owned(text_quiet, now=10.0)
+    assert text_quiet.handle(TextRequested(output_active=False), now=11.0) == ["reset_chunker"]
+    assert text_quiet.owned_run_key is None
+    assert text_quiet.pending_voice is None
+
+    say_interrupt = SpeechOwnershipController("interrupt")
+    _start_owned(say_interrupt, now=10.0)
+    assert say_interrupt.handle(SayRequested(output_active=True), now=11.0) == [
+        "stop_audio",
+        "abort_remote",
+    ]
+    assert say_interrupt.owned_run_key is None
+
+    say_quiet = SpeechOwnershipController("interrupt")
+    _start_owned(say_quiet, now=10.0)
+    assert say_quiet.handle(SayRequested(output_active=False), now=11.0) == ["abort_remote"]
+    assert say_quiet.owned_run_key == "run-1"
+
+    say_steer = SpeechOwnershipController("steer")
+    _start_owned(say_steer, now=10.0)
+    assert say_steer.handle(SayRequested(output_active=False), now=11.0) == []
+    assert say_steer.owned_run_key == "run-1"
+
+    text_clears_pending = SpeechOwnershipController("steer")
+    _start_owned(text_clears_pending, run_key="run-1", now=10.0)
+    text_clears_pending.handle(SpeechOnset(output_active=False), now=11.0)
+    text_clears_pending.handle(TranscriptReady(token=2), now=12.0)
+    assert text_clears_pending.pending_voice is not None
+    assert text_clears_pending.handle(TextRequested(output_active=False), now=13.0) == [
+        "reset_chunker"
+    ]
+    assert text_clears_pending.pending_voice is None
+    assert text_clears_pending.steer_claim is None

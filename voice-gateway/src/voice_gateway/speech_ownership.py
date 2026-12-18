@@ -66,6 +66,36 @@ class TranscriptReady:
 
 
 @dataclass(frozen=True)
+class SpeechOnset:
+    output_active: bool
+
+
+@dataclass(frozen=True)
+class GreetingRequested:
+    pass
+
+
+@dataclass(frozen=True)
+class OutputFinished:
+    pass
+
+
+@dataclass(frozen=True)
+class SayRequested:
+    output_active: bool
+
+
+@dataclass(frozen=True)
+class TextRequested:
+    output_active: bool
+
+
+@dataclass(frozen=True)
+class SessionClosed:
+    pass
+
+
+@dataclass(frozen=True)
 class CueTick:
     delay: float
     output_active: bool
@@ -79,6 +109,12 @@ Event = Union[
     TextDelta,
     RunEnded,
     TranscriptReady,
+    SpeechOnset,
+    GreetingRequested,
+    OutputFinished,
+    SayRequested,
+    TextRequested,
+    SessionClosed,
     CueTick,
 ]
 
@@ -230,6 +266,73 @@ class SpeechOwnershipController:
                 steer=steer,
             )
             return ["submit_steer"] if steer else ["submit_normal"]
+
+        if isinstance(event, SpeechOnset):
+            if (
+                self.greeting_active
+                and not self.remote_active
+                and self.owned_run_key is None
+                and self.pending_voice is None
+                and self.steer_claim is None
+            ):
+                return []
+            if not self.remote_active and not event.output_active:
+                return []
+            abort_action = False
+            if self.remote_active:
+                if self.mode == "interrupt":
+                    if not self._abort_sent:
+                        self._abort_sent = True
+                        abort_action = True
+                else:
+                    self._steer_requested = True
+            self.pending_voice = None
+            self.steer_claim = None
+            actions = ["stop_audio"] if event.output_active else []
+            if event.output_active:
+                self.greeting_active = False
+                self._detach_speech_ownership()
+            else:
+                self._detach_speech_ownership()
+                actions.append("reset_chunker")
+            if abort_action:
+                actions.append("abort_remote")
+            return actions
+
+        if isinstance(event, GreetingRequested):
+            self.greeting_active = True
+            return ["speak_greeting"]
+
+        if isinstance(event, OutputFinished):
+            self.greeting_active = False
+            return []
+
+        if isinstance(event, SayRequested):
+            actions = []
+            if event.output_active:
+                actions.append("stop_audio")
+                self.greeting_active = False
+                self._detach_speech_ownership()
+            if self.remote_active and self.mode == "interrupt":
+                actions.append("abort_remote")
+            return actions
+
+        if isinstance(event, TextRequested):
+            self.pending_voice = None
+            self.steer_claim = None
+            actions = []
+            if event.output_active:
+                actions.append("stop_audio")
+                self.greeting_active = False
+                self._detach_speech_ownership()
+            else:
+                self._detach_speech_ownership()
+                actions.append("reset_chunker")
+            return actions
+
+        if isinstance(event, SessionClosed):
+            self.greeting_active = False
+            return []
 
         if isinstance(event, CueTick):
             if (
