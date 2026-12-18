@@ -160,6 +160,13 @@ def test_compose_passes_canonical_token_and_legacy_alias_to_gateway() -> None:
     assert "PI_DURABLE_TOKEN: ${PI_DURABLE_TOKEN:-}" in compose
 
 
+def test_env_example_names_canonical_token_and_legacy_alias() -> None:
+    env_example = (Path(__file__).resolve().parents[1] / ".env.example").read_text()
+    assert re.search(r"^PWA_AUTH_TOKEN=\S+", env_example, re.MULTILINE)
+    assert "legacy alias" in env_example.lower()
+    assert "PI_DURABLE_TOKEN" in env_example
+
+
 def test_standalone_ui_wire_types_match_contract() -> None:
     wire = CONTRACT["wire_frames"]
     source = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text()

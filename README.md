@@ -343,7 +343,7 @@ the `/voice` page from `agent:3000`, and proxies `/voice` WebSocket upgrades ove
 `voice-gateway:8000`; neither backend publishes a host port. Start the backend after the root stack:
 
 ```bash
-cd voice-gateway && cp .env.example .env   # set PI_DURABLE_TOKEN, then:
+cd voice-gateway && cp .env.example .env   # set PWA_AUTH_TOKEN, then:
 docker compose up -d --build
 ```
 
