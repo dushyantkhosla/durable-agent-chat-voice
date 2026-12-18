@@ -49,10 +49,14 @@ def _cookie_value(cookie_header: str | None, name: str) -> str | None:
 
 
 def is_authenticated(settings: Settings, cookie_header: str | None) -> bool:
-    """Check the shared session cookie; with no token configured (demo/tests) auth is off."""
+    """Check the shared session cookie.
+
+    Fail closed: with no token configured only mock/demo mode is open; the real
+    gateway denies every request until PI_DURABLE_TOKEN is set.
+    """
     token = settings.pi_durable_token
     if not token:
-        return True
+        return settings.mock_agent
     candidate = _cookie_value(cookie_header, SESSION_COOKIE)
     if not candidate:
         return False
@@ -139,6 +143,11 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if not settings.pi_durable_token and not settings.mock_agent:
+            log.warning(
+                "PI_DURABLE_TOKEN is not set: voice gateway auth is locked (fail-closed); "
+                "conversation routes and /voice will reject all requests until it is configured."
+            )
         await bridge.start()
         log.info(
             "Voice Gateway ready — agent=%s transport=%s stt=%s tts=%s barge-in=%s",

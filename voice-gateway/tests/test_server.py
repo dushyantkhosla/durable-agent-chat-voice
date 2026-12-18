@@ -22,9 +22,15 @@ TEST_AUTH_COOKIE = "agent_session=a2a4aab93536d5a79de251d8b7ed20639f1325a084b3e4
 AUTH_HEADERS = {"cookie": TEST_AUTH_COOKIE}
 
 
-def make_app(*, transcripts: list[str] | None = None, tool_delay: float = 0.0, auth_token: str = ""):
+def make_app(
+    *,
+    transcripts: list[str] | None = None,
+    tool_delay: float = 0.0,
+    auth_token: str = "",
+    mock_agent: bool = True,
+):
     settings = Settings(
-        mock_agent=True,
+        mock_agent=mock_agent,
         pi_durable_url="http://unused",
         pi_durable_token=auth_token,
         slow_cue_enabled=False,
@@ -144,6 +150,29 @@ def test_invalid_credentials_rejected_and_public_endpoints_stay_open() -> None:
         assert client.get("/api/health").status_code == 200
         assert client.get("/api/config").status_code == 200
         assert client.get("/").status_code == 200
+
+
+def test_token_unset_outside_mock_mode_fails_closed() -> None:
+    app, _ = make_app(auth_token="", mock_agent=False)
+    with TestClient(app) as client:
+        assert client.get("/api/conversations").status_code == 401
+        assert client.post("/api/conversations").status_code == 401
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/voice"):
+                pass
+        assert exc.value.code == 4401
+        # Public endpoints stay reachable so the misconfiguration can be diagnosed.
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/config").status_code == 200
+        assert client.get("/").status_code == 200
+
+
+def test_token_unset_outside_mock_mode_logs_startup_warning(caplog) -> None:
+    app, _ = make_app(auth_token="", mock_agent=False)
+    with caplog.at_level("WARNING", logger="voice_gateway"):
+        with TestClient(app):
+            pass
+    assert "PI_DURABLE_TOKEN" in caplog.text
 
 
 def test_authenticated_websocket_accepts_voice_text_turn() -> None:
