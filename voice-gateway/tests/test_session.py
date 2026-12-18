@@ -13,6 +13,7 @@ from voice_gateway.mock_agent import MockAgentBridge
 from voice_gateway.pi_bridge import (
     AgentEvent,
     AgentSnapshot,
+    BridgeStatus,
     ConversationSummary,
     GenerationStarted,
     RunEnded,
@@ -539,6 +540,40 @@ async def test_steer_same_run_claims_only_the_post_steer_generation(base_setting
         bridge.push(RunEnded(run_key="run-1", final_text="Here is the fresh answer."))
         await asyncio.sleep(0.05)
         assert session.owned_run_key is None
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_reconnect_resync_resends_unchanged_transcript(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        active_snapshot = AgentSnapshot(
+            messages=[],
+            active=True,
+            phase="thinking",
+            partial_text="Working on it",
+            run_key="run-1",
+        )
+        bridge.push(active_snapshot)
+        await wait_until(lambda: len(transport.json_frames("transcript")) == 1, label="active transcript")
+        assert transport.json_frames("transcript")[-1]["partial_text"] == "Working on it"
+
+        # The SSE stream reconnects and sends the identical baseline snapshot.
+        # The reconnect clears the last-sent transcript signature so the client
+        # still receives a fresh transcript frame.
+        bridge.push(BridgeStatus("connected"))
+        bridge.push(active_snapshot)
+        await wait_until(
+            lambda: len(transport.json_frames("transcript")) == 2,
+            timeout=1.0,
+            label="forced transcript resync after reconnect",
+        )
+        resync = transport.json_frames("transcript")[-1]
+        assert resync["partial_text"] == "Working on it"
+        assert resync["phase"] == "thinking" and resync["active"] is True
     finally:
         await close_session(session, transport, task)
 

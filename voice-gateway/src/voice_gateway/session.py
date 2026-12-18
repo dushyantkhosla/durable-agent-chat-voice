@@ -649,7 +649,7 @@ class VoiceSession:
     async def _on_bridge_status(self, event: BridgeStatus) -> None:
         await self._send_json({"type": "bridge", "status": event.status, "detail": event.detail})
         if event.status == "connected":
-            self.last_transcript_signature = None
+            self._last_transcript_signature = None
         await self._emit_state()
 
     # -- browser control frames -------------------------------------------
