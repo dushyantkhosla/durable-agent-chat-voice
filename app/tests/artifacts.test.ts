@@ -2,9 +2,9 @@
 // Run from the repo root: node --experimental-strip-types --test app/tests/artifacts.test.ts
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 type ArtifactsModule = typeof import('../src/lib/server/artifacts.ts');
@@ -156,5 +156,76 @@ describe('artifact route headers by type', () => {
     assert.equal(response.headers.get('content-disposition'), 'attachment; filename="archive.zip"');
     assert.equal(response.headers.get('content-length'), '4');
     assert.deepEqual(new Uint8Array(await response.arrayBuffer()), new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
+  });
+
+  it('rejects traversal and symlink escape attempts', async () => {
+    await writeFile(join(workspaceDir, 'secret.txt'), 'outside secret');
+    const traversal = await route.GET(artifactRequest('../secret.txt'));
+    assert.equal(traversal.status, 400);
+    assert.doesNotMatch(await traversal.text(), /outside secret/);
+
+    await symlink(join(workspaceDir, 'secret.txt'), join(artifactsDir, 'leak.txt'));
+    const escaped = await route.GET(artifactRequest('leak.txt'));
+    assert.equal(escaped.status, 400);
+    assert.doesNotMatch(await escaped.text(), /outside secret/);
+
+    await symlink(workspaceDir, join(artifactsDir, 'outside-dir'));
+    const dirEscape = await route.GET(artifactRequest('outside-dir/secret.txt'));
+    assert.equal(dirEscape.status, 400);
+    assert.doesNotMatch(await dirEscape.text(), /outside secret/);
+
+    const missing = await route.GET(artifactRequest('does-not-exist.txt'));
+    assert.equal(missing.status, 404);
+  });
+});
+
+describe('artifact path confinement', () => {
+  it('keeps the lexical `..` traversal rejection', () => {
+    assert.equal(artifacts.resolveArtifactPath('../secret.txt', artifactsDir), undefined);
+    assert.equal(artifacts.resolveArtifactPath('sub/../../secret.txt', artifactsDir), undefined);
+    assert.equal(artifacts.resolveArtifactPath('/etc/passwd', artifactsDir), undefined);
+    assert.equal(
+      artifacts.resolveArtifactPath('sub/report.txt', artifactsDir),
+      resolve(artifactsDir, 'sub/report.txt')
+    );
+  });
+
+  it('resolves real paths inside the artifacts directory', async () => {
+    await writeArtifact('inner.txt', 'inside');
+    const resolved = await artifacts.resolveRealArtifactPath('inner.txt', artifactsDir);
+    assert.equal(resolved, await realpath(join(artifactsDir, 'inner.txt')));
+  });
+
+  it('rejects traversal and symlinks that escape the artifacts directory', async () => {
+    await writeFile(join(workspaceDir, 'outside.txt'), 'outside');
+    await writeArtifact('inner-escape.txt', 'inside');
+    await symlink(join(workspaceDir, 'outside.txt'), join(artifactsDir, 'escape-link.txt'));
+    await symlink(workspaceDir, join(artifactsDir, 'escape-dir'));
+
+    assert.equal(await artifacts.resolveRealArtifactPath('../outside.txt', artifactsDir), undefined);
+    assert.equal(await artifacts.resolveRealArtifactPath('escape-link.txt', artifactsDir), undefined);
+    assert.equal(
+      await artifacts.resolveRealArtifactPath('escape-dir/outside.txt', artifactsDir),
+      undefined
+    );
+  });
+
+  it('allows symlinks that stay inside the artifacts directory', async () => {
+    await writeArtifact('real-inside.txt', 'inside');
+    await symlink(join(artifactsDir, 'real-inside.txt'), join(artifactsDir, 'alias-inside.txt'));
+    const resolved = await artifacts.resolveRealArtifactPath('alias-inside.txt', artifactsDir);
+    assert.equal(resolved, await realpath(join(artifactsDir, 'real-inside.txt')));
+  });
+});
+
+describe('listArtifacts', () => {
+  it('lists files in the artifacts directory unchanged', async () => {
+    await writeArtifact('nested/listed.txt', 'hello');
+    const items = await artifacts.listArtifacts();
+    const listed = items.find((item) => item.path === 'nested/listed.txt');
+    assert.ok(listed);
+    assert.equal(listed.name, 'listed.txt');
+    assert.equal(listed.size, 5);
+    assert.equal(items.some((item) => item.name.startsWith('.')), false);
   });
 });

@@ -4,11 +4,16 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import {
   artifactResponseHeaders,
-  resolveArtifactPath
+  resolveRealArtifactPath
 } from '../../../../lib/server/artifacts.ts';
 
 export const GET: RequestHandler = async ({ params, url }) => {
-  const target = resolveArtifactPath(params.path);
+  let target: string | undefined;
+  try {
+    target = await resolveRealArtifactPath(params.path);
+  } catch {
+    return json({ error: 'Artifact not found' }, { status: 404 });
+  }
   if (!target) return json({ error: 'Invalid path' }, { status: 400 });
   try {
     const info = await stat(target);
