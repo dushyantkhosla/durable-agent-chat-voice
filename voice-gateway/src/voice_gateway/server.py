@@ -52,7 +52,8 @@ def is_authenticated(settings: Settings, cookie_header: str | None) -> bool:
     """Check the shared session cookie.
 
     Fail closed: with no token configured only mock/demo mode is open; the real
-    gateway denies every request until PI_DURABLE_TOKEN is set.
+    gateway denies every request until PWA_AUTH_TOKEN (or its legacy alias
+    PI_DURABLE_TOKEN) is set.
     """
     token = settings.pi_durable_token
     if not token:
@@ -145,8 +146,9 @@ def create_app(
     async def lifespan(app: FastAPI):
         if not settings.pi_durable_token and not settings.mock_agent:
             log.warning(
-                "PI_DURABLE_TOKEN is not set: voice gateway auth is locked (fail-closed); "
-                "conversation routes and /voice will reject all requests until it is configured."
+                "PWA_AUTH_TOKEN (or legacy alias PI_DURABLE_TOKEN) is not set: "
+                "voice gateway auth is locked (fail-closed); conversation routes "
+                "and /voice will reject all requests until it is configured."
             )
         await bridge.start()
         log.info(
