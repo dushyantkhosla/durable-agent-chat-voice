@@ -22,12 +22,14 @@ export type PromptRenderResult = {
   readonly failures: ReadonlyMap<PromptSectionName, unknown>;
 };
 
+export type MemorySnapshot = Readonly<MemoryState>;
+
 export type PromptAssemblyOptions<Input, Context> = {
   workspaceDir: string;
   readMemorySnapshot: (
     input: Input,
     context: Context
-  ) => Promise<MemoryState | undefined> | MemoryState | undefined;
+  ) => Promise<MemorySnapshot | undefined> | MemorySnapshot | undefined;
   discover?: (workspaceDir: string) => Promise<WorkspaceDiscovery>;
 };
 
