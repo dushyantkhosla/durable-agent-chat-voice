@@ -74,6 +74,8 @@ class Settings:
     tts_onnx_voices_url: str = (
         "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin"
     )
+    tts_onnx_model_sha256: str = "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a"
+    tts_onnx_voices_sha256: str = "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
     silero_vad_url: str = (
         "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
     )
@@ -179,6 +181,8 @@ class Settings:
             tts_speed=_env_float("TTS_SPEED", 1.0),
             tts_onnx_model_url=os.getenv("TTS_ONNX_MODEL_URL", cls.tts_onnx_model_url),
             tts_onnx_voices_url=os.getenv("TTS_ONNX_VOICES_URL", cls.tts_onnx_voices_url),
+            tts_onnx_model_sha256=os.getenv("TTS_ONNX_MODEL_SHA256", cls.tts_onnx_model_sha256),
+            tts_onnx_voices_sha256=os.getenv("TTS_ONNX_VOICES_SHA256", cls.tts_onnx_voices_sha256),
             silero_vad_url=os.getenv("SILERO_VAD_URL", cls.silero_vad_url),
             silero_vad_sha256=os.getenv("SILERO_VAD_SHA256", cls.silero_vad_sha256),
             input_sample_rate=_env_int("INPUT_SAMPLE_RATE", 16000),

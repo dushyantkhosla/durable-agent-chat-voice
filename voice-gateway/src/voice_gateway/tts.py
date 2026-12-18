@@ -157,6 +157,8 @@ class OnnxKokoroTTS(_KokoroBase):
         self.cache_dir = settings.resolved_model_cache_dir
         self.model_url = settings.tts_onnx_model_url
         self.voices_url = settings.tts_onnx_voices_url
+        self.model_sha256 = settings.tts_onnx_model_sha256
+        self.voices_sha256 = settings.tts_onnx_voices_sha256
         self._voices_path: Path | None = None
 
     def _load(self) -> Any:  # pragma: no cover - optional dependency
@@ -168,10 +170,16 @@ class OnnxKokoroTTS(_KokoroBase):
                 "or set TTS_ENGINE=mlx/fake."
             ) from exc
         model_path = ensure_cached_file(
-            self.model_url, self.cache_dir / "kokoro-v1.0.onnx", label="Kokoro ONNX model"
+            self.model_url,
+            self.cache_dir / "kokoro-v1.0.onnx",
+            sha256=self.model_sha256,
+            label="Kokoro ONNX model",
         )
         voices_path = ensure_cached_file(
-            self.voices_url, self.cache_dir / "voices-v1.0.bin", label="Kokoro voices"
+            self.voices_url,
+            self.cache_dir / "voices-v1.0.bin",
+            sha256=self.voices_sha256,
+            label="Kokoro voices",
         )
         log.info("Loading ONNX Kokoro model from %s", model_path)
         self._voices_path = voices_path
