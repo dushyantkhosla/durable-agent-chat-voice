@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from voice_gateway.config import Settings
 from voice_gateway.pi_bridge import (
     AgentSnapshot,
+    BridgeStatus,
     GenerationStarted,
     PiDurableBridge,
     PiDurableSubscription,
@@ -241,6 +242,91 @@ async def test_bridge_rest_sse_and_auth_over_transport(kind: str) -> None:
         finally:
             if sub is not None:
                 await sub.aclose()
+            await bridge.close()
+
+
+async def test_subscription_reconnect_baselines_once_and_reports_connected() -> None:
+    async with run_fake_pi("http") as (url, _uds, fake):
+        settings = Settings(
+            pi_durable_url=url,
+            pi_durable_token=TOKEN,
+            pi_durable_timeout=5.0,
+            sse_reconnect_min=0.05,
+            sse_reconnect_max=0.2,
+        )
+        bridge = PiDurableBridge(settings)
+        await bridge.start()
+        sub = bridge.subscribe(1)
+        events = sub.__aiter__()
+
+        entries = [{"id": 1, "kind": "pi.user", "model": [{"role": "user", "content": "Hello"}]}]
+        run = {"taskId": 99, "inputs": [1], "turns": 0, "first": 1}
+
+        def active_view(text: str) -> dict[str, Any]:
+            generation = {
+                "attempt": 1,
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": text}],
+                    "timestamp": 5000,
+                    "responseId": "r",
+                },
+            }
+            return {
+                "conversation": {"id": 1},
+                "entries": entries,
+                "docs": {"pi.live": {"run": run, "generation": generation}},
+            }
+
+        def enqueue(event_name: str, value: dict[str, Any]) -> None:
+            fake.view = value
+            for queue in list(fake.subscribers):
+                queue.put_nowait(f"event: {event_name}\ndata: " + json.dumps({"value": value}) + "\n\n")
+
+        try:
+            initial = await next_matching(events, AgentSnapshot)
+            assert initial.active is False
+
+            enqueue("update", active_view("Hel"))
+            started = await next_matching(events, RunStarted)
+            assert started.run_key == "task-99"
+            await next_matching(events, GenerationStarted)
+            assert (await next_matching(events, TextDelta)).delta == "Hel"
+            live_snapshot = await next_matching(events, AgentSnapshot)
+            assert live_snapshot.partial_text == "Hel"
+
+            # End the live SSE stream and let the server text advance while the
+            # subscription is disconnected.
+            for queue in list(fake.subscribers):
+                queue.put_nowait(None)
+            for _ in range(200):
+                if not fake.subscribers:
+                    break
+                await asyncio.sleep(0.01)
+            fake.view = active_view("Hello there")
+
+            post_reconnect: list[Any] = []
+            async with asyncio.timeout(3.0):
+                while True:
+                    event = await events.__anext__()
+                    post_reconnect.append(event)
+                    if isinstance(event, AgentSnapshot) and event.active:
+                        break
+            statuses = [e.status for e in post_reconnect if isinstance(e, BridgeStatus)]
+            assert statuses == ["connected"]
+            # Baseline suppresses the text produced while disconnected.
+            assert not any(isinstance(e, TextDelta) for e in post_reconnect)
+            baseline_snapshot = post_reconnect[-1]
+            assert isinstance(baseline_snapshot, AgentSnapshot)
+            assert baseline_snapshot.partial_text == "Hello there"
+
+            # The baseline is consumed by that first snapshot: a later snapshot
+            # event on the same connection streams new text normally.
+            enqueue("snapshot", active_view("Hello there!"))
+            delta = await next_matching(events, TextDelta)
+            assert delta.delta == "!"
+        finally:
+            await sub.aclose()
             await bridge.close()
 
 

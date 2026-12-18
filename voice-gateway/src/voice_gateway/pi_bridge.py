@@ -494,8 +494,10 @@ class PiDurableSubscription:
 
     async def _run(self) -> None:
         delay = self.bridge.settings.sse_reconnect_min
-        first = True
+        has_connected = False
         while not self._closed:
+            # Each connection baselines on its first snapshot so partial text
+            # produced while disconnected is never replayed as speech.
             baseline = True
             try:
                 async with self.bridge.stream_client() as client:
@@ -513,10 +515,10 @@ class PiDurableSubscription:
                                 f"SSE stream failed with HTTP {response.status_code}",
                                 status=response.status_code,
                             )
-                        first = False
                         delay = self.bridge.settings.sse_reconnect_min
-                        if not baseline:
+                        if has_connected:
                             await self._queue.put(BridgeStatus("connected"))
+                        has_connected = True
                         buffer: list[str] = []
                         async for line in response.aiter_lines():
                             if self._closed:
@@ -525,40 +527,42 @@ class PiDurableSubscription:
                                 if buffer:
                                     block = "\n".join(buffer)
                                     buffer.clear()
-                                    self._handle_sse_block(block, baseline=baseline)
+                                    if self._handle_sse_block(block, baseline=baseline):
+                                        baseline = False
                                 continue
                             buffer.append(line)
                         if buffer:
-                            self._handle_sse_block("\n".join(buffer), baseline=baseline)
+                            if self._handle_sse_block("\n".join(buffer), baseline=baseline):
+                                baseline = False
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # network error, malformed stream, timeout
-                if first:
-                    first = False
                 log.warning("Pi Durable SSE for conversation %s: %s", self.conversation_id, exc)
                 await self._queue.put(BridgeStatus("reconnecting", str(exc)))
             # The server closes the stream (`end` event) or the connection failed.
             if self._closed:
                 return
-            baseline = False  # every reconnect baselines existing partial text
             await asyncio.sleep(delay)
             delay = min(self.bridge.settings.sse_reconnect_max, delay * 2)
 
-    def _handle_sse_block(self, block: str, *, baseline: bool) -> None:
+    def _handle_sse_block(self, block: str, *, baseline: bool) -> bool:
         event, data = _parse_sse_block(block)
         if not data:
-            return
+            return False
         try:
             payload = json.loads(data)
         except json.JSONDecodeError:
             log.warning("Ignoring malformed SSE JSON for conversation %s", self.conversation_id)
-            return
+            return False
         if event in {"snapshot", "update"}:
             value = payload.get("value") if isinstance(payload, dict) else None
             if isinstance(value, dict):
-                events = self._reducer.apply(value, baseline=baseline and event == "snapshot")
+                use_baseline = baseline and event == "snapshot"
+                events = self._reducer.apply(value, baseline=use_baseline)
                 for item in events:
                     self._queue.put_nowait(item)
+                return use_baseline
+        return False
 
 
 # ---------------------------------------------------------------------------
