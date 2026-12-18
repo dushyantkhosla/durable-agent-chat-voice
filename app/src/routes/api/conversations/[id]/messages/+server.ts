@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { getConversation } from '$lib/server/conversations';
+import { validateMessageContent } from '$lib/server/message-limit';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { RequestHandler } from './$types';
 import { getRuntime } from '$lib/server/agent/harness';
@@ -14,8 +15,9 @@ export const POST: RequestHandler = async ({ params, request }) => {
     whenBusy?: unknown;
     requestId?: unknown;
   };
-  const content = typeof body.content === 'string' ? body.content : '';
-  if (!content.trim()) return json({ error: 'Message content is required' }, { status: 400 });
+  const validation = validateMessageContent(body.content);
+  if (!validation.ok) return json({ error: validation.error }, { status: 400 });
+  const content = validation.content;
 
   // whenBusy is native Pi Durable concurrency: "steer" joins the running
   // turn, "followUp" queues and starts the next run. No custom lock queue.

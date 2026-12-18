@@ -4,6 +4,8 @@
 export type MemoryItem = { id: string; text: string; updatedAt: number };
 
 export const MAX_MEMORY_ITEMS = 50;
+/** Hot-memory facts are one-liners; ~80 words is enough for a standing preference. */
+export const MAX_MEMORY_ITEM_CHARS = 500;
 
 export type UpsertMemoryInput = {
   text: string;
@@ -35,6 +37,7 @@ export function evictMemoryItems(items: MemoryItem[], max = MAX_MEMORY_ITEMS): M
  * Insert or update one memory item, keeping ids unique.
  *
  * - Blank text (after trim) throws.
+ * - Text longer than MAX_MEMORY_ITEM_CHARS (after trim) throws.
  * - An explicit id matching existing item(s) corrects the first match in place
  *   (new text + now) and drops any duplicate-id leftovers.
  * - Otherwise, case-insensitive text match touches updatedAt and returns that id.
@@ -46,6 +49,11 @@ export function evictMemoryItems(items: MemoryItem[], max = MAX_MEMORY_ITEMS): M
 export function upsertMemoryItem(items: MemoryItem[], input: UpsertMemoryInput): UpsertMemoryResult {
   const text = input.text.trim();
   if (!text) throw new Error('Nothing to remember: text is empty.');
+  if (text.length > MAX_MEMORY_ITEM_CHARS) {
+    throw new Error(
+      `Memory item is too long (${text.length} characters; max ${MAX_MEMORY_ITEM_CHARS}). Shorten the fact and try again.`
+    );
+  }
   const now = input.now ?? Date.now();
   const explicitId = input.id?.trim() || undefined;
 
