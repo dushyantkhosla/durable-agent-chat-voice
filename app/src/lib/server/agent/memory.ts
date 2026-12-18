@@ -39,9 +39,16 @@ export function renderMemory(state: Readonly<MemoryState> | undefined): string |
 
 /* Tier 2: SQLite FTS5 index over the immutable Tier 1 entries() log. */
 
+export const HISTORY_INDEX_REUSE_MS = 30_000;
+
+type HistoryIndexState = {
+  inFlight?: Promise<void>;
+  completedAt?: number;
+};
+
 let historyDb: DatabaseSync | undefined;
 let historyDbPath: string | undefined;
-let historyIndexInFlight: { path: string; promise: Promise<void> } | undefined;
+let historyIndexState: { path: string; state: HistoryIndexState } | undefined;
 
 function historyDbFile(dataDir: string): string {
   return join(dataDir, 'history.sqlite');
@@ -146,18 +153,37 @@ async function indexNewEntries(harness: Harness, db: DatabaseSync, context: Cont
   }
 }
 
+function historyIndexStateFor(dbPath: string): HistoryIndexState {
+  if (historyIndexState?.path === dbPath) return historyIndexState.state;
+  const state: HistoryIndexState = {};
+  historyIndexState = { path: dbPath, state };
+  return state;
+}
+
 async function ensureHistoryIndexed(
   harness: Harness,
   db: DatabaseSync,
   dbPath: string,
   context: Context
 ): Promise<void> {
-  if (historyIndexInFlight?.path === dbPath) return historyIndexInFlight.promise;
-  const run = indexNewEntries(harness, db, context).finally(() => {
-    if (historyIndexInFlight?.promise === run) historyIndexInFlight = undefined;
+  const state = historyIndexStateFor(dbPath);
+  if (state.inFlight) return state.inFlight;
+  if (state.completedAt !== undefined && Date.now() - state.completedAt < HISTORY_INDEX_REUSE_MS) return;
+  const scan = indexNewEntries(harness, db, context).then(
+    () => {
+      state.completedAt = Date.now();
+    },
+    (error) => {
+      state.completedAt = undefined;
+      throw error;
+    }
+  );
+  let tracked: Promise<void> | undefined;
+  tracked = scan.finally(() => {
+    if (state.inFlight === tracked) state.inFlight = undefined;
   });
-  historyIndexInFlight = { path: dbPath, promise: run };
-  return run;
+  state.inFlight = tracked;
+  return tracked;
 }
 
 function ftsQuery(query: string): string {

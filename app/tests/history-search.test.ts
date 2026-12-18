@@ -3,11 +3,14 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
-import { searchHistory } from '../src/lib/server/agent/memory.ts';
+import {
+  HISTORY_INDEX_REUSE_MS,
+  searchHistory
+} from '../src/lib/server/agent/memory.ts';
 
 type FakeEntry = {
   id: number;
@@ -100,5 +103,55 @@ describe('searchHistory indexing', () => {
     const result = await searchHistory(harness, dataDir, { query: 'jasmine' }, context);
     assert.match(result, /\[jasmine\]/);
     assert.equal(store.scans, 2);
+  });
+
+  it('reuses a completed scan within the reuse window, then rescans after it', async () => {
+    const store = new FakeHistoryStore();
+    store.append(1, 1, 'likes pistachio gelato');
+    const harness = store.harness();
+    mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+    try {
+      const first = await searchHistory(harness, dataDir, { query: 'pistachio' }, context);
+      assert.match(first, /\[pistachio\]/);
+      assert.equal(store.scans, 1);
+
+      const reused = await searchHistory(harness, dataDir, { query: 'gelato' }, context);
+      assert.match(reused, /\[gelato\]/);
+      assert.equal(store.scans, 1);
+
+      store.append(1, 2, 'now prefers mango sorbet');
+      const duringReuse = await searchHistory(harness, dataDir, { query: 'sorbet' }, context);
+      assert.equal(duringReuse, 'No matching history.');
+      assert.equal(store.scans, 1);
+
+      mock.timers.tick(HISTORY_INDEX_REUSE_MS + 1);
+      const afterWindow = await searchHistory(harness, dataDir, { query: 'sorbet' }, context);
+      assert.match(afterWindow, /conversation=1 entry=2 role=user/);
+      assert.match(afterWindow, /\[sorbet\]/);
+      assert.equal(store.scans, 2);
+
+      const stillSearchable = await searchHistory(harness, dataDir, { query: 'pistachio' }, context);
+      assert.match(stillSearchable, /\[pistachio\]/);
+      assert.equal(store.scans, 2);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it('does not reuse completed scan state when the database path changes', async () => {
+    const store = new FakeHistoryStore();
+    store.append(1, 1, 'alpha entry');
+    const harness = store.harness();
+    const otherDir = mkdtempSync(join(tmpdir(), 'history-search-other-'));
+    try {
+      await searchHistory(harness, dataDir, { query: 'alpha' }, context);
+      assert.equal(store.scans, 1);
+
+      const result = await searchHistory(harness, otherDir, { query: 'alpha' }, context);
+      assert.match(result, /\[alpha\]/);
+      assert.equal(store.scans, 2);
+    } finally {
+      rmSync(otherDir, { recursive: true, force: true });
+    }
   });
 });
