@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Literal, Protocol, Union
 
@@ -246,9 +245,7 @@ def _has_tool_calls(message: dict[str, Any]) -> bool:
     )
 
 
-def _failed(live: dict[str, Any], run: Any) -> bool:
-    if not isinstance(run, dict):
-        return bool(live.get("runFailure"))
+def _failed(live: dict[str, Any]) -> bool:
     return bool(live.get("runFailure"))
 
 
@@ -316,7 +313,7 @@ class ConversationViewReducer:
             # applied before the final transcript snapshot clears the live
             # bubble, and both must precede RunEnded.
             events.append(idle_snapshot)
-            events.append(RunEnded(run_key=previous, final_text=final_text, failed=_failed(live, run)))
+            events.append(RunEnded(run_key=previous, final_text=final_text, failed=_failed(live)))
             self.state.run_key = None
             self.state.generation_key = None
             self.state.live_text = ""
@@ -706,7 +703,3 @@ class PiDurableBridge:
 
     def subscribe(self, conversation_id: int) -> PiDurableSubscription:
         return PiDurableSubscription(self, conversation_id)
-
-
-def _slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "conversation"
