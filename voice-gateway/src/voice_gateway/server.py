@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import uuid
@@ -26,6 +28,36 @@ from .stt import STTEngine, create_stt_engine
 from .tts import TTSEngine, create_tts_engine
 
 log = logging.getLogger("voice_gateway")
+
+SESSION_COOKIE = "agent_session"
+_SESSION_COOKIE_SUFFIX = "agent-blueprint-session"
+
+
+def session_cookie_value(token: str) -> str:
+    """Derive the opaque session cookie value the app sets after login."""
+    return hashlib.sha256(f"{token}:{_SESSION_COOKIE_SUFFIX}".encode()).hexdigest()
+
+
+def _cookie_value(cookie_header: str | None, name: str) -> str | None:
+    if not cookie_header:
+        return None
+    for part in cookie_header.split(";"):
+        key, sep, value = part.strip().partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip('"')
+    return None
+
+
+def is_authenticated(settings: Settings, cookie_header: str | None) -> bool:
+    """Check the shared session cookie; with no token configured (demo/tests) auth is off."""
+    token = settings.pi_durable_token
+    if not token:
+        return True
+    candidate = _cookie_value(cookie_header, SESSION_COOKIE)
+    if not candidate:
+        return False
+    expected = session_cookie_value(token)
+    return hmac.compare_digest(candidate.encode(), expected.encode())
 
 
 class WebSocketTransport:
@@ -198,6 +230,9 @@ def create_app(
 
     @app.websocket("/voice")
     async def voice_socket(websocket: WebSocket):
+        if not is_authenticated(settings, websocket.headers.get("cookie")):
+            await websocket.close(code=4401)
+            return
         await websocket.accept()
         transport = WebSocketTransport(websocket)
         connection_token = uuid.uuid4().hex

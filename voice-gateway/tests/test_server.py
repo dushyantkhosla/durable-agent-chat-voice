@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -15,10 +16,17 @@ from voice_gateway.stt import FakeSTTEngine
 from voice_gateway.tts import FakeTTSEngine
 
 
-def make_app(*, transcripts: list[str] | None = None, tool_delay: float = 0.0):
+TEST_AUTH_TOKEN = "test-token"
+# sha256("test-token:agent-blueprint-session"), matching the app's session cookie derivation.
+TEST_AUTH_COOKIE = "agent_session=a2a4aab93536d5a79de251d8b7ed20639f1325a084b3e46505e8acb2a455de73"
+AUTH_HEADERS = {"cookie": TEST_AUTH_COOKIE}
+
+
+def make_app(*, transcripts: list[str] | None = None, tool_delay: float = 0.0, auth_token: str = ""):
     settings = Settings(
         mock_agent=True,
         pi_durable_url="http://unused",
+        pi_durable_token=auth_token,
         slow_cue_enabled=False,
         vad_min_speech_ms=64,
         vad_min_silence_ms=96,
@@ -91,6 +99,17 @@ def test_index_page_is_served() -> None:
         assert "Voice Gateway" in page.text
         for asset in ("/static/app.js", "/static/styles.css", "/static/pcm-worklet.js"):
             assert client.get(asset).status_code == 200, asset
+
+
+def test_unauthenticated_websocket_connect_is_rejected() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/voice"):
+                pass
+        assert exc.value.code == 4401
+        conversations = client.get("/api/conversations", headers=AUTH_HEADERS).json()["conversations"]
+        assert conversations == []
 
 
 def test_websocket_voice_loop_round_trip() -> None:
