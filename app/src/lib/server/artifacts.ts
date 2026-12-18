@@ -1,8 +1,53 @@
 import { readdir, stat } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { extname, join, relative, resolve, sep } from 'node:path';
 
 export const WORKSPACE_DIR = process.env.WORKSPACE_DIR ?? '/workspace';
 export const ARTIFACTS_DIR = join(WORKSPACE_DIR, 'artifacts');
+
+const ARTIFACT_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.zip': 'application/zip'
+};
+
+const SCRIPTABLE_EXTENSIONS = new Set(['.htm', '.html', '.svg']);
+
+export function artifactMimeType(filename: string): string {
+  return ARTIFACT_MIME[extname(filename).toLowerCase()] ?? 'application/octet-stream';
+}
+
+export function artifactDisposition(filename: string, inline: boolean): 'inline' | 'attachment' {
+  const extension = extname(filename).toLowerCase();
+  if (inline && !SCRIPTABLE_EXTENSIONS.has(extension)) return 'inline';
+  return 'attachment';
+}
+
+export function artifactResponseHeaders(options: {
+  filename: string;
+  size: number;
+  inline: boolean;
+}): Record<string, string> {
+  const { filename, size, inline } = options;
+  const disposition = artifactDisposition(filename, inline);
+  const safeFilename = filename.replace(/"/g, '');
+  return {
+    'content-type': artifactMimeType(filename),
+    'content-length': String(size),
+    'content-disposition': `${disposition}; filename="${safeFilename}"`,
+    'content-security-policy': "default-src 'none'; sandbox",
+    'x-content-type-options': 'nosniff'
+  };
+}
 
 export type ArtifactInfo = {
   path: string;
