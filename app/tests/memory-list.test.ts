@@ -4,6 +4,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MAX_MEMORY_ITEM_CHARS,
   MAX_MEMORY_ITEMS,
   evictMemoryItems,
   upsertMemoryItem,
@@ -49,6 +50,39 @@ describe('upsertMemoryItem', () => {
     const { id } = upsertMemoryItem(items, { text: 'Speaks German', id: '  lang  ', now: 1 });
     assert.equal(id, 'lang');
     assert.throws(() => upsertMemoryItem(items, { text: '   ', now: 2 }), /empty/);
+  });
+
+  it('rejects facts longer than the per-item character cap without storing them', () => {
+    const items: MemoryItem[] = [];
+    const overLimit = 'x'.repeat(MAX_MEMORY_ITEM_CHARS + 1);
+    assert.throws(
+      () => upsertMemoryItem(items, { text: `  ${overLimit}  `, now: 1 }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /too long/i);
+        assert.match(error.message, new RegExp(String(MAX_MEMORY_ITEM_CHARS)));
+        return true;
+      }
+    );
+    assert.deepEqual(items, []);
+  });
+
+  it('accepts facts at the cap and rejects over-limit edits without changing the stored fact', () => {
+    const maxText = 'y'.repeat(MAX_MEMORY_ITEM_CHARS);
+    const items = [item('a', 'Old fact', 1)];
+    upsertMemoryItem(items, { text: ` ${maxText} `, id: 'a', now: 2 });
+    assert.equal(items[0]!.text, maxText);
+    assert.throws(
+      () =>
+        upsertMemoryItem(items, {
+          text: 'z'.repeat(MAX_MEMORY_ITEM_CHARS + 1),
+          id: 'a',
+          now: 3
+        }),
+      /too long/i
+    );
+    assert.equal(items[0]!.text, maxText);
+    assert.equal(items[0]!.updatedAt, 2);
   });
 
   it('evicts least-recently-updated, not oldest-inserted', () => {
