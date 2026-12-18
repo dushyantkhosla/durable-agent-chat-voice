@@ -64,6 +64,11 @@ class Settings:
     model_cache_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "voice-gateway")
     stt_model: str | None = None
     tts_model: str | None = None
+    # Immutable Hugging Face commit revisions for the default model repos.
+    # Overrides to STT_MODEL/TTS_MODEL (local paths or other repos) are left alone.
+    stt_revision: str = "12905fe4f1766394867ef901b8ef4673a1f4fe2b"
+    stt_mlx_revision: str = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+    tts_mlx_revision: str = "a71e4d38b236d968966a2002c4c895dbd12b1c3c"
     tts_voice: str = "af_heart"
     tts_lang_code: str = "a"
     tts_onnx_lang: str = "en-us"
@@ -175,6 +180,9 @@ class Settings:
             model_cache_dir=Path(cache).expanduser() if cache else Path.home() / ".cache" / "voice-gateway",
             stt_model=os.getenv("STT_MODEL") or None,
             tts_model=os.getenv("TTS_MODEL") or None,
+            stt_revision=os.getenv("STT_REVISION", cls.stt_revision),
+            stt_mlx_revision=os.getenv("STT_MLX_REVISION", cls.stt_mlx_revision),
+            tts_mlx_revision=os.getenv("TTS_MLX_REVISION", cls.tts_mlx_revision),
             tts_voice=os.getenv("TTS_VOICE", "af_heart"),
             tts_lang_code=os.getenv("TTS_LANG_CODE", "a"),
             tts_onnx_lang=os.getenv("TTS_ONNX_LANG", "en-us"),

@@ -98,10 +98,12 @@ class MLXKokoroTTS(_KokoroBase):
         voice: str = "af_heart",
         lang_code: str = "a",
         speed: float = 1.0,
+        revision: str | None = None,
     ) -> None:
         super().__init__(voice=voice, speed=speed)
         self.model = model
         self.lang_code = lang_code
+        self.revision = revision
 
     def _load(self) -> Any:  # pragma: no cover - Apple Silicon optional extra
         try:
@@ -112,7 +114,10 @@ class MLXKokoroTTS(_KokoroBase):
                 "or set TTS_ENGINE=onnx/fake."
             ) from exc
         log.info("Loading MLX Kokoro model %s (first use may download weights)", self.model)
-        return load_model(self.model)
+        kwargs: dict[str, Any] = {}
+        if self.revision and self.model == MLX_KOKORO_MODEL:
+            kwargs["revision"] = self.revision
+        return load_model(self.model, **kwargs)
 
     def _infer(self, text: str) -> bytes:  # pragma: no cover - optional dependency
         import mlx.core as mx
@@ -242,6 +247,7 @@ def create_tts_engine(settings: Settings) -> TTSEngine:
             voice=settings.tts_voice,
             lang_code=settings.tts_lang_code,
             speed=settings.tts_speed,
+            revision=settings.tts_mlx_revision,
         )
     if engine == "onnx":
         return OnnxKokoroTTS(settings)

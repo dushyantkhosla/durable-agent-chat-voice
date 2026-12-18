@@ -6,7 +6,18 @@ import types
 import pytest
 
 from voice_gateway.config import Settings
-from voice_gateway.tts import OnnxKokoroTTS
+from voice_gateway.stt import (
+    MLX_PARAKEET_MODEL,
+    ONNX_PARAKEET_MODEL,
+    FakeSTTEngine,
+    create_stt_engine,
+)
+from voice_gateway.tts import (
+    MLX_KOKORO_MODEL,
+    FakeTTSEngine,
+    OnnxKokoroTTS,
+    create_tts_engine,
+)
 
 
 def _fake_kokoro_module(loaded: list[tuple[str, str]]) -> types.ModuleType:
@@ -92,3 +103,143 @@ def test_onnx_kokoro_fails_on_bad_download_checksum(tmp_path, monkeypatch, tampe
         OnnxKokoroTTS(settings)._load()
 
     assert loaded == []
+
+
+def _install_fake_onnx_asr(monkeypatch) -> list[tuple[str, dict]]:
+    calls: list[tuple[str, dict]] = []
+    module = types.ModuleType("onnx_asr")
+
+    def load_model(model: str, **kwargs) -> object:
+        calls.append((model, kwargs))
+        return object()
+
+    module.load_model = load_model
+    monkeypatch.setitem(sys.modules, "onnx_asr", module)
+    return calls
+
+
+def _install_fake_mlx_audio(monkeypatch) -> dict[str, list[tuple[str, dict]]]:
+    calls: dict[str, list[tuple[str, dict]]] = {"stt": [], "tts": []}
+    mlx_audio = types.ModuleType("mlx_audio")
+    mlx_audio.__path__ = []  # type: ignore[attr-defined]
+    stt_pkg = types.ModuleType("mlx_audio.stt")
+    stt_pkg.__path__ = []  # type: ignore[attr-defined]
+    stt_utils = types.ModuleType("mlx_audio.stt.utils")
+
+    def load(model: str, **kwargs) -> object:
+        calls["stt"].append((model, kwargs))
+        return object()
+
+    stt_utils.load = load
+    tts_pkg = types.ModuleType("mlx_audio.tts")
+    tts_pkg.__path__ = []  # type: ignore[attr-defined]
+    tts_utils = types.ModuleType("mlx_audio.tts.utils")
+
+    def load_model(model: str, **kwargs) -> object:
+        calls["tts"].append((model, kwargs))
+        return object()
+
+    tts_utils.load_model = load_model
+    for name, module in {
+        "mlx_audio": mlx_audio,
+        "mlx_audio.stt": stt_pkg,
+        "mlx_audio.stt.utils": stt_utils,
+        "mlx_audio.tts": tts_pkg,
+        "mlx_audio.tts.utils": tts_utils,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    return calls
+
+
+def test_onnx_parakeet_pins_revision_for_default_model(tmp_path, monkeypatch) -> None:
+    calls = _install_fake_onnx_asr(monkeypatch)
+    engine = create_stt_engine(
+        Settings(stt_engine="onnx", model_cache_dir=tmp_path, stt_revision="f" * 40)
+    )
+
+    engine._load()
+
+    assert calls == [
+        (
+            ONNX_PARAKEET_MODEL,
+            {
+                "providers": ["CPUExecutionProvider"],
+                "revision": "f" * 40,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize("custom_model", ["/tmp/local-parakeet", "other/parakeet"])
+def test_onnx_parakeet_leaves_custom_model_revision_alone(
+    tmp_path, monkeypatch, custom_model
+) -> None:
+    calls = _install_fake_onnx_asr(monkeypatch)
+    engine = create_stt_engine(
+        Settings(
+            stt_engine="onnx",
+            model_cache_dir=tmp_path,
+            stt_model=custom_model,
+            stt_revision="f" * 40,
+        )
+    )
+
+    engine._load()
+
+    assert calls == [(custom_model, {"providers": ["CPUExecutionProvider"]})]
+
+
+def test_mlx_parakeet_pins_revision_for_default_model(monkeypatch) -> None:
+    calls = _install_fake_mlx_audio(monkeypatch)
+    engine = create_stt_engine(Settings(stt_engine="mlx", stt_mlx_revision="0" * 40))
+
+    engine._load()
+
+    assert calls["stt"] == [(MLX_PARAKEET_MODEL, {"revision": "0" * 40})]
+
+
+@pytest.mark.parametrize("custom_model", ["/tmp/local-parakeet", "other/parakeet"])
+def test_mlx_parakeet_leaves_custom_model_revision_alone(monkeypatch, custom_model) -> None:
+    calls = _install_fake_mlx_audio(monkeypatch)
+    engine = create_stt_engine(
+        Settings(
+            stt_engine="mlx",
+            stt_model=custom_model,
+            stt_mlx_revision="0" * 40,
+        )
+    )
+
+    engine._load()
+
+    assert calls["stt"] == [(custom_model, {})]
+
+
+def test_mlx_kokoro_pins_revision_for_default_model(monkeypatch) -> None:
+    calls = _install_fake_mlx_audio(monkeypatch)
+    engine = create_tts_engine(Settings(tts_engine="mlx", tts_mlx_revision="1" * 40))
+
+    engine._load()
+
+    assert calls["tts"] == [(MLX_KOKORO_MODEL, {"revision": "1" * 40})]
+
+
+@pytest.mark.parametrize("custom_model", ["/tmp/local-kokoro", "other/kokoro"])
+def test_mlx_kokoro_leaves_custom_model_revision_alone(monkeypatch, custom_model) -> None:
+    calls = _install_fake_mlx_audio(monkeypatch)
+    engine = create_tts_engine(
+        Settings(
+            tts_engine="mlx",
+            tts_model=custom_model,
+            tts_mlx_revision="1" * 40,
+        )
+    )
+
+    engine._load()
+
+    assert calls["tts"] == [(custom_model, {})]
+
+
+def test_fake_engine_selection_is_unchanged_with_pinned_settings() -> None:
+    settings = Settings(stt_engine="fake", tts_engine="fake")
+    assert isinstance(create_stt_engine(settings), FakeSTTEngine)
+    assert isinstance(create_tts_engine(settings), FakeTTSEngine)
