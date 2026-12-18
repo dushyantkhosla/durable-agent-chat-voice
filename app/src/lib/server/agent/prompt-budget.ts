@@ -11,11 +11,14 @@ export const PROMPT_BUDGET_CHARS = 40_000;
 
 type RenderBudget = { remaining: number };
 
+/** Per-render key object shared by prompt sections (see discoverWorkspaceForRender). */
+export type PromptRenderKey = object;
+
 // Sections receive the same `input` object per render (see
 // discoverWorkspaceForRender); a new render gets a fresh budget.
-const renderBudgets = new WeakMap<object, RenderBudget>();
+const renderBudgets = new WeakMap<PromptRenderKey, RenderBudget>();
 
-function budgetFor(renderKey: object): RenderBudget {
+function budgetFor(renderKey: PromptRenderKey): RenderBudget {
   let budget = renderBudgets.get(renderKey);
   if (!budget) {
     budget = { remaining: PROMPT_BUDGET_CHARS };
@@ -31,7 +34,7 @@ function budgetFor(renderKey: object): RenderBudget {
  * fits. Section text never exceeds PROMPT_BUDGET_CHARS in total.
  */
 export function applyPromptBudget(
-  renderKey: object,
+  renderKey: PromptRenderKey,
   section: string,
   text: string | undefined
 ): string | undefined {
