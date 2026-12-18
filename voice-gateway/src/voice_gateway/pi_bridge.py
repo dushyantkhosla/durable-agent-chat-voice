@@ -524,12 +524,13 @@ class PiDurableSubscription:
                                 if buffer:
                                     block = "\n".join(buffer)
                                     buffer.clear()
-                                    if self._handle_sse_block(block, baseline=baseline):
+                                    if self._apply_sse_block(block, baseline=baseline):
+                                        # Baseline snapshot consumed; later updates stream normally.
                                         baseline = False
                                 continue
                             buffer.append(line)
                         if buffer:
-                            if self._handle_sse_block("\n".join(buffer), baseline=baseline):
+                            if self._apply_sse_block("\n".join(buffer), baseline=baseline):
                                 baseline = False
             except asyncio.CancelledError:
                 raise
@@ -542,7 +543,8 @@ class PiDurableSubscription:
             await asyncio.sleep(delay)
             delay = min(self.bridge.settings.sse_reconnect_max, delay * 2)
 
-    def _handle_sse_block(self, block: str, *, baseline: bool) -> bool:
+    def _apply_sse_block(self, block: str, *, baseline: bool) -> bool:
+        """Apply one SSE block; returns True when the baseline snapshot was consumed."""
         event, data = _parse_sse_block(block)
         if not data:
             return False
