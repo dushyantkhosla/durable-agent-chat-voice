@@ -12,7 +12,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from .audio_vad import pcm16le_to_float32
+from .audio_vad import INPUT_SAMPLE_RATE, pcm16le_to_float32
 from .config import Settings
 from .downloads import revision_kwargs
 
@@ -26,7 +26,7 @@ class STTEngine(Protocol):
     name: str
     model: str
 
-    async def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> str: ...
+    async def transcribe(self, pcm16: bytes, sample_rate: int = INPUT_SAMPLE_RATE) -> str: ...
 
     def status(self) -> dict[str, Any]: ...
 
@@ -50,13 +50,13 @@ class _ParakeetBase:
             "engine": self.name,
             "model": self.model,
             "loaded": self._loaded,
-            "sample_rate": 16000,
+            "sample_rate": INPUT_SAMPLE_RATE,
         }
 
     def _transcribe_sync(self, pcm16: bytes, sample_rate: int) -> str:
         if not pcm16:
             return ""
-        if sample_rate != 16000:
+        if sample_rate != INPUT_SAMPLE_RATE:
             raise ValueError(f"Parakeet expects 16 kHz audio, got {sample_rate}")
         with self._infer_lock:
             if not self._loaded:
@@ -67,7 +67,7 @@ class _ParakeetBase:
                         log.info("%s loaded model %s", self.name, self.model)
             return self._infer(pcm16)
 
-    async def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> str:
+    async def transcribe(self, pcm16: bytes, sample_rate: int = INPUT_SAMPLE_RATE) -> str:
         return await asyncio.to_thread(self._transcribe_sync, pcm16, sample_rate)
 
     def _load(self) -> Any:  # pragma: no cover - optional dependency
@@ -145,7 +145,7 @@ class OnnxParakeetSTT(_ParakeetBase):
 
     def _infer(self, pcm16: bytes) -> str:  # pragma: no cover - optional dependency
         samples = pcm16le_to_float32(pcm16).astype(np.float32)
-        result = self._impl.recognize(samples, sample_rate=16000)
+        result = self._impl.recognize(samples, sample_rate=INPUT_SAMPLE_RATE)
         if isinstance(result, str):
             return result.strip()
         return str(getattr(result, "text", result)).strip()
@@ -162,7 +162,7 @@ class FakeSTTEngine:
         self.fallback = fallback
         self.calls: list[int] = []
 
-    async def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> str:
+    async def transcribe(self, pcm16: bytes, sample_rate: int = INPUT_SAMPLE_RATE) -> str:
         self.calls.append(len(pcm16))
         if self._transcripts:
             return self._transcripts.popleft()
@@ -172,7 +172,7 @@ class FakeSTTEngine:
         self._transcripts.append(transcript)
 
     def status(self) -> dict[str, Any]:
-        return {"engine": self.name, "model": self.model, "loaded": True, "sample_rate": 16000}
+        return {"engine": self.name, "model": self.model, "loaded": True, "sample_rate": INPUT_SAMPLE_RATE}
 
 
 def create_stt_engine(settings: Settings) -> STTEngine:

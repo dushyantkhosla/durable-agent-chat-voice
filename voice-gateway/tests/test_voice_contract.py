@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import inspect
 import json
 import re
 from pathlib import Path
@@ -8,7 +10,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
-from voice_gateway import audio_vad, protocol, tts
+from voice_gateway import audio_vad, protocol, stt, tts
 from voice_gateway import server as gateway_server
 from voice_gateway.audio_vad import FakeVad
 from voice_gateway.config import Settings
@@ -124,6 +126,50 @@ def test_audio_constants_match_gateway_modules() -> None:
     assert fake_tts.sample_rate == audio["output_sample_rate"]
 
 
+def test_stt_sample_rates_match_contract() -> None:
+    rate = CONTRACT["audio"]["input_sample_rate"]
+    for method in (
+        stt.STTEngine.transcribe,
+        stt._ParakeetBase.transcribe,
+        stt.FakeSTTEngine.transcribe,
+    ):
+        assert inspect.signature(method).parameters["sample_rate"].default == rate
+
+    assert stt.MLXParakeetSTT().status()["sample_rate"] == rate
+    assert stt.OnnxParakeetSTT().status()["sample_rate"] == rate
+    assert stt.FakeSTTEngine().status()["sample_rate"] == rate
+
+    class StubParakeet(stt._ParakeetBase):
+        def _load(self) -> Any:
+            return object()
+
+        def _infer(self, pcm16: bytes) -> str:
+            return "ok"
+
+    stub = StubParakeet("stub")
+    assert asyncio.run(stub.transcribe(b"\x00\x00")) == "ok"
+    try:
+        asyncio.run(stub.transcribe(b"\x00\x00", sample_rate=rate + 1))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("non-contract sample rate was accepted")
+
+    class RecordingRecognizer:
+        def __init__(self) -> None:
+            self.sample_rates: list[int] = []
+
+        def recognize(self, samples: Any, *, sample_rate: int) -> str:
+            self.sample_rates.append(sample_rate)
+            return "ok"
+
+    onnx = stt.OnnxParakeetSTT()
+    recognizer = RecordingRecognizer()
+    onnx._impl = recognizer
+    assert onnx._infer(b"\x00\x00") == "ok"
+    assert recognizer.sample_rates == [rate]
+
+
 def test_health_and_config_advertise_contract_audio_values(monkeypatch) -> None:
     audio = CONTRACT["audio"]
     expected_rates = {"input": audio["input_sample_rate"], "output": audio["output_sample_rate"]}
@@ -206,6 +252,7 @@ def test_standalone_ui_audio_literals_match_contract() -> None:
     assert rate_configs == sorted([input_rate, output_rate])
     assert f"sample_rate: frame.sample_rate || {output_rate}" in source
     assert f"this.ctx.sampleRate : {input_rate}" in source
+    assert f"if (inputRate !== {input_rate}) mono = resampleLinear(float32, inputRate, {input_rate});" in source
     assert f"resampleLinear(float32, inputRate, {input_rate})" in source
     assert f"while (joined.length - off >= {frame_samples})" in source
     assert f"sendPcm16(joined.subarray(off, off + {frame_samples}))" in source
