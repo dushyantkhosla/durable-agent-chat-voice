@@ -17,5 +17,12 @@
       }
     ]
   },
-  "message_max_chars": 12000
+  "message_max_chars": 12000,
+  "audio": {
+    "input_sample_rate": 16000,
+    "output_sample_rate": 24000,
+    "frame_samples": 512,
+    "frame_bytes": 1024,
+    "frame_duration_ms": 32
+  }
 }

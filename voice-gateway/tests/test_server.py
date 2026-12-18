@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,9 +17,16 @@ from voice_gateway.stt import FakeSTTEngine
 from voice_gateway.tts import FakeTTSEngine
 
 
-TEST_AUTH_TOKEN = "test-token"
-# sha256("test-token:agent-blueprint-session"), matching the app's session cookie derivation.
-TEST_AUTH_COOKIE = "agent_session=a2a4aab93536d5a79de251d8b7ed20639f1325a084b3e46505e8acb2a455de73"
+_CONTRACT = json.loads(
+    (Path(__file__).resolve().parents[2] / "contracts" / "voice-contract.json").read_text()
+)
+_GOLDEN_COOKIE = next(
+    vector
+    for vector in _CONTRACT["session_cookie"]["golden_vectors"]
+    if vector["token"] == "test-token"
+)
+TEST_AUTH_TOKEN = _GOLDEN_COOKIE["token"]
+TEST_AUTH_COOKIE = f"{_CONTRACT['session_cookie']['name']}={_GOLDEN_COOKIE['digest']}"
 AUTH_HEADERS = {"cookie": TEST_AUTH_COOKIE}
 
 
@@ -88,7 +96,10 @@ def test_health_config_and_conversation_endpoints() -> None:
         assert body["status"] == "ok" and body["mock_agent"] is True and body["agent_ok"] is True
         assert body["engines"]["stt"]["engine"] == "fake-stt"
         config = client.get("/api/config").json()
-        assert config["sample_rates"] == {"input": 16000, "output": 24000}
+        assert config["sample_rates"] == {
+            "input": _CONTRACT["audio"]["input_sample_rate"],
+            "output": _CONTRACT["audio"]["output_sample_rate"],
+        }
         assert config["barge_in_mode"] == "interrupt"
         created = client.post("/api/conversations")
         assert created.status_code == 201 and created.json()["id"] == 1

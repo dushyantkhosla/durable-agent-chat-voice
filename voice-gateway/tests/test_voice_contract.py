@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
 
+from voice_gateway import audio_vad, protocol
 from voice_gateway import server as gateway_server
 from voice_gateway.audio_vad import FakeVad
 from voice_gateway.config import Settings
 from voice_gateway.mock_agent import MockAgentBridge
 from voice_gateway.server import create_app
 from voice_gateway.stt import FakeSTTEngine
-from voice_gateway.tts import FakeTTSEngine
+from voice_gateway.tts import FakeTTSEngine, create_tts_engine
 
 CONTRACT = json.loads(
     (Path(__file__).resolve().parents[2] / "contracts" / "voice-contract.json").read_text()
@@ -94,3 +96,51 @@ def test_message_cap_matches_gateway_text_and_say_frames() -> None:
             ws.send_text(json.dumps({"type": "say", "text": over_cap}))
             rejected_say = _read_until(ws, {"error"})
             assert "too long" in rejected_say["message"].lower()
+
+
+def test_audio_constants_match_gateway_modules() -> None:
+    audio = CONTRACT["audio"]
+    assert audio_vad.FRAME_SAMPLES == audio["frame_samples"]
+    assert audio_vad.FRAME_BYTES == audio["frame_bytes"]
+    assert audio_vad.FRAME_MS == audio["frame_duration_ms"]
+    assert audio_vad.INPUT_SAMPLE_RATE == audio["input_sample_rate"]
+    assert protocol.INPUT_FRAME_SAMPLES == audio["frame_samples"]
+
+    defaults = Settings(pi_durable_url="http://unused")
+    assert defaults.input_sample_rate == audio["input_sample_rate"]
+    assert defaults.output_sample_rate == audio["output_sample_rate"]
+    assert FakeTTSEngine().sample_rate == audio["output_sample_rate"]
+    fake_tts = create_tts_engine(Settings(pi_durable_url="http://unused", tts_engine="fake"))
+    assert fake_tts.sample_rate == audio["output_sample_rate"]
+
+
+def test_health_and_config_advertise_contract_audio_values() -> None:
+    audio = CONTRACT["audio"]
+    expected_rates = {"input": audio["input_sample_rate"], "output": audio["output_sample_rate"]}
+    with TestClient(_app()) as client:
+        config = client.get("/api/config").json()
+        assert config["sample_rates"] == expected_rates
+        assert config["input_frame_ms"] == audio["frame_duration_ms"]
+        health = client.get("/api/health").json()
+        assert health["sample_rates"] == expected_rates
+
+
+def test_standalone_ui_audio_literals_match_contract() -> None:
+    audio = CONTRACT["audio"]
+    input_rate = audio["input_sample_rate"]
+    output_rate = audio["output_sample_rate"]
+    frame_samples = audio["frame_samples"]
+    static_dir = Path(__file__).resolve().parents[1] / "static"
+    source = (static_dir / "app.js").read_text()
+    rate_configs = sorted(int(value) for value in re.findall(r"sampleRate:\s*(\d+)", source))
+    assert rate_configs == sorted([input_rate, output_rate])
+    assert f"sample_rate: frame.sample_rate || {output_rate}" in source
+    assert f"this.ctx.sampleRate : {input_rate}" in source
+    assert f"resampleLinear(float32, inputRate, {input_rate})" in source
+    assert f"while (joined.length - off >= {frame_samples})" in source
+    assert f"sendPcm16(joined.subarray(off, off + {frame_samples}))" in source
+    assert f"off += {frame_samples};" in source
+
+    worklet = (static_dir / "pcm-worklet.js").read_text()
+    buffers = [int(value) for value in re.findall(r"new Float32Array\((\d+)\)", worklet)]
+    assert buffers == [frame_samples]

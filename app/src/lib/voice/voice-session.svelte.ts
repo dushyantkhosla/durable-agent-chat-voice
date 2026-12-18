@@ -3,9 +3,9 @@
  *
  * The protocol and audio pipeline are refactored from the previous
  * VoiceControls component: same-origin /voice WebSocket, PCM16 capture through
- * the AudioWorklet and 512-sample framing, epoch-protected 24 kHz playback,
- * VAD/user state mirroring, and reconnect handling. The UI only observes the
- * reactive state (status, mic level, playback level) and calls connect/retry.
+ * the AudioWorklet, epoch-protected playback, VAD/user state mirroring, and
+ * reconnect handling. The UI only observes the reactive state (status, mic
+ * level, playback level) and calls connect/retry.
  */
 
 export type VoiceStatus =

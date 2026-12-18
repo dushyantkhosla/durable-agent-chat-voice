@@ -16,6 +16,13 @@ type VoiceContract = {
     golden_vectors: GoldenVector[];
   };
   message_max_chars: number;
+  audio: {
+    input_sample_rate: number;
+    output_sample_rate: number;
+    frame_samples: number;
+    frame_bytes: number;
+    frame_duration_ms: number;
+  };
 };
 
 const contract = JSON.parse(
@@ -60,5 +67,46 @@ describe('voice contract: message character cap', () => {
     const overCap = validateMessageContent('a'.repeat(cap + 1));
     assert.equal(overCap.ok, false);
     if (!overCap.ok) assert.match(overCap.error, new RegExp(String(cap)));
+  });
+});
+
+describe('voice contract: browser audio constants', () => {
+  const inputRate = contract.audio.input_sample_rate;
+  const outputRate = contract.audio.output_sample_rate;
+  const frameSamples = contract.audio.frame_samples;
+
+  it('matches the app voice session capture and playback constants', () => {
+    const source = readFileSync(
+      new URL('../src/lib/voice/voice-session.svelte.ts', import.meta.url),
+      'utf8'
+    );
+    const sampleRateConfigs = [...source.matchAll(/sampleRate:\s*(\d+)/g)].map((match) =>
+      Number(match[1])
+    );
+    assert.deepEqual(sampleRateConfigs, [inputRate, outputRate]);
+    assert.ok(source.includes(`const sampleRate = this.micCtx?.sampleRate ?? ${inputRate};`));
+    assert.ok(source.includes(`resampleLinear(samples, sampleRate, ${inputRate})`));
+    assert.ok(source.includes(`sample_rate: Number(frame.sample_rate ?? ${outputRate})`));
+  });
+
+  it('batches browser capture into contract-sized PCM frames', () => {
+    const source = readFileSync(
+      new URL('../src/lib/voice/voice-session.svelte.ts', import.meta.url),
+      'utf8'
+    );
+    assert.ok(source.includes(`while (joined.length - offset >= ${frameSamples})`));
+    assert.ok(source.includes(`this.sendPcm(joined.subarray(offset, offset + ${frameSamples}))`));
+    assert.ok(source.includes(`offset += ${frameSamples};`));
+  });
+
+  it('sizes the app audio worklet frame from the contract', () => {
+    const source = readFileSync(
+      new URL('../static/voice-pcm-worklet.js', import.meta.url),
+      'utf8'
+    );
+    const frameBuffers = [...source.matchAll(/new Float32Array\((\d+)\)/g)].map((match) =>
+      Number(match[1])
+    );
+    assert.deepEqual(frameBuffers, [frameSamples]);
   });
 });
