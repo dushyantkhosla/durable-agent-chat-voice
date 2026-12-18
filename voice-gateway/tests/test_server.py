@@ -112,6 +112,27 @@ def test_unauthenticated_websocket_connect_is_rejected() -> None:
         assert conversations == []
 
 
+def test_authenticated_websocket_accepts_voice_text_turn() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        with client.websocket_connect("/voice", headers=AUTH_HEADERS) as ws:
+            session = ws_receive_json(ws)
+            sync = ws_receive_json(ws)
+            assert session["type"] == "session" and session["conversation_id"] == 1
+            assert sync["type"] == "sync" and sync["messages"] == []
+            ws.send_text(json.dumps({"type": "text", "text": "Hello from the owner."}))
+            frames = collect_until(
+                ws,
+                lambda fs: any(
+                    f.get("type") == "transcript" and not f.get("active") and len(f.get("messages", [])) == 2
+                    for f in fs
+                ),
+            )
+            final = [f for f in frames if f.get("type") == "transcript"][-1]
+            assert final["messages"][0]["text"] == "Hello from the owner."
+            assert final["messages"][1]["role"] == "assistant"
+
+
 def test_websocket_voice_loop_round_trip() -> None:
     app, bridge = make_app(transcripts=["Hello from the browser."])
     with TestClient(app) as client:
