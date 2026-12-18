@@ -152,19 +152,6 @@ class VoiceSession:
         self.segmenter: VadSegmenter | None = None
         self.framer = PcmFramer()
 
-    # Read-only views of controller ownership state (no mirrored fields).
-    @property
-    def owned_run_key(self) -> str | None:
-        return self.controller.owned_run_key
-
-    @property
-    def speakable_generation(self) -> str | None:
-        return self.controller.speakable_generation
-
-    @property
-    def steer_claim(self) -> ownership.SteerClaim | None:
-        return self.controller.steer_claim
-
     # -- lifecycle ---------------------------------------------------------
 
     async def run(self) -> None:

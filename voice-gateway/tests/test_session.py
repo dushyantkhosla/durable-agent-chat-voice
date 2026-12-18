@@ -470,7 +470,6 @@ async def test_steer_same_run_claims_only_the_post_steer_generation(base_setting
         await wait_until(lambda: len(bridge.submissions) == 2, label="steer submission")
         assert bridge.submissions[-1] == {"content": f"{VOICE_TURN_PREFIX}Second question.", "when_busy": "steer"}
         assert bridge.aborts == []
-        await wait_until(lambda: session.steer_claim is not None, label="steer claim armed")
 
         # Text from the generation that was active at the interruption is muted.
         bridge.push(TextDelta(run_key="run-1", delta="OLD ANSWER MUST NOT SPEAK. ", generation="gen-1"))
@@ -487,12 +486,17 @@ async def test_steer_same_run_claims_only_the_post_steer_generation(base_setting
         )
         assert not any("OLD ANSWER" in call for call in tts.calls)
         assert any("fresh answer" in call for call in tts.calls)
-        assert session.owned_run_key == "run-1"
-        assert session.speakable_generation == "gen-2"
 
         bridge.push(RunEnded(run_key="run-1", final_text="Here is the fresh answer."))
+        await wait_until(
+            lambda: any(f["run_key"] == "run-1" for f in transport.json_frames("assistant_final")),
+            label="fresh answer finalized",
+        )
+        bridge.push(
+            TextDelta(run_key="run-1", delta="STALE AFTER END MUST NOT SPEAK. ", generation="gen-2")
+        )
         await asyncio.sleep(0.05)
-        assert session.owned_run_key is None
+        assert not any("STALE AFTER END" in call for call in tts.calls)
     finally:
         await close_session(session, transport, task)
 
@@ -545,7 +549,10 @@ async def test_voice_turn_keeps_speaking_after_tool_round_continuation(base_sett
         bridge.push(TextDelta(run_key="run-1", delta="Saving that. ", generation="gen-1"))
         await wait_until(lambda: any("Saving that" in call for call in tts.calls), label="first audio")
         bridge.push(RunEnded(run_key="run-1", final_text="Saving that."))
-        await wait_until(lambda: session.owned_run_key is None, label="first run detached")
+        await wait_until(
+            lambda: any(f["run_key"] == "run-1" for f in transport.json_frames("assistant_final")),
+            label="first run finalized",
+        )
 
         # Pi Durable starts a fresh task for the continuation after the tool round.
         bridge.push(RunStarted(run_key="run-2", resumed=False, continuation=True))
@@ -555,18 +562,26 @@ async def test_voice_turn_keeps_speaking_after_tool_round_continuation(base_sett
             lambda: any("Tea it is." in call or "Saved." in call for call in tts.calls),
             label="continuation audio",
         )
-        assert session.owned_run_key == "run-2"
         assert not transport.json_frames("stop_audio")
 
         bridge.push(RunEnded(run_key="run-2", final_text="Saved. Tea it is."))
-        await wait_until(lambda: session.owned_run_key is None, label="continuation detached")
+        await wait_until(
+            lambda: any(f["run_key"] == "run-2" for f in transport.json_frames("assistant_final")),
+            label="continuation finalized",
+        )
 
         # A later run for a new user input is not claimed by the old voice turn.
         bridge.push(RunStarted(run_key="run-3", resumed=False, continuation=False))
         bridge.push(GenerationStarted(run_key="run-3", generation="gen-3"))
         bridge.push(TextDelta(run_key="run-3", delta="Typed answer must stay silent.", generation="gen-3"))
-        await asyncio.sleep(0.1)
-        assert session.owned_run_key is None
+        await wait_until(
+            lambda: any(
+                f["delta"] == "Typed answer must stay silent."
+                for f in transport.json_frames("assistant_delta")
+            ),
+            label="unowned delta displayed",
+        )
+        await asyncio.sleep(0.05)
         assert not any("Typed answer must stay silent." in call for call in tts.calls)
     finally:
         await close_session(session, transport, task)
