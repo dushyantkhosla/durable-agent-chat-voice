@@ -158,4 +158,53 @@ describe('prompt assembly seam', () => {
       assert.equal(sectionText(second, 'current_state'), '- [small] ok');
     });
   });
+
+  it('isolates a failing memory section while workspace sections still render', async () => {
+    await withWorkspace(async (dir) => {
+      await writeFile(join(dir, 'soul.md'), 'soul text');
+      await mkdir(join(dir, 'skills', 'greeter'));
+      const skillPath = join(dir, 'skills', 'greeter', 'SKILL.md');
+      await writeFile(skillPath, '---\nname: greet\ndescription: Greets people.\n---\n');
+      const failure = new Error('memory unavailable');
+      const assembly = createPromptAssembly({
+        workspaceDir: dir,
+        readMemorySnapshot: (_state: MemoryState | undefined): MemoryState | undefined => {
+          throw failure;
+        }
+      });
+
+      const result = await assembly.render({ items: [] });
+
+      assert.equal(sectionText(result, 'soul'), 'soul text');
+      assert.equal(
+        sectionText(result, 'available_tools_and_skills'),
+        `## Skills (read SKILL.md before using)\n- greet: Greets people. — ${skillPath}\n\nIf no skill fits, write a script under /workspace/bin and document it in /workspace/skills/<name>/SKILL.md.`
+      );
+      assert.equal(sectionText(result, 'current_state'), undefined);
+      assert.equal(result.failures.size, 1);
+      assert.equal(result.failures.get('current_state'), failure);
+    });
+  });
+
+  it('isolates a discovery failure to the workspace sections while memory still renders', async () => {
+    await withWorkspace(async (dir) => {
+      const failure = new Error('workspace unreadable');
+      const assembly = createPromptAssembly({
+        workspaceDir: dir,
+        readMemorySnapshot: (state: MemoryState | undefined) => state,
+        discover: async () => {
+          throw failure;
+        }
+      });
+
+      const result = await assembly.render({ items: [{ id: 'fact', text: 'still here', updatedAt: 1 }] });
+
+      assert.equal(sectionText(result, 'soul'), undefined);
+      assert.equal(sectionText(result, 'available_tools_and_skills'), undefined);
+      assert.equal(sectionText(result, 'current_state'), '- [fact] still here');
+      assert.equal(result.failures.size, 2);
+      assert.equal(result.failures.get('soul'), failure);
+      assert.equal(result.failures.get('available_tools_and_skills'), failure);
+    });
+  });
 });

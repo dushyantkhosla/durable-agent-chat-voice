@@ -63,18 +63,44 @@ export function createPromptAssembly<Input = undefined, Context = undefined>(
       return kept || undefined;
     }
 
-    const discovery = await discover(options.workspaceDir);
-    const soul = fitSection('soul', discovery.soul.trim() || undefined);
-    const available = fitSection('available_tools_and_skills', renderDiscovery(discovery));
-    const memory = fitSection('current_state', renderMemory(await options.readMemorySnapshot(input, context)));
-    return {
-      sections: [
-        { name: 'soul', text: soul },
-        { name: 'available_tools_and_skills', text: available },
-        { name: 'current_state', text: memory }
-      ],
-      failures: new Map()
-    };
+    const sections: PromptSectionOutput[] = [];
+    const failures = new Map<PromptSectionName, unknown>();
+
+    let discovery: WorkspaceDiscovery | undefined;
+    let discoveryError: unknown;
+    let discoveryFailed = false;
+    try {
+      discovery = await discover(options.workspaceDir);
+    } catch (error) {
+      discoveryFailed = true;
+      discoveryError = error;
+    }
+
+    async function renderSection(
+      name: PromptSectionName,
+      render: () => Promise<string | undefined> | string | undefined
+    ): Promise<void> {
+      try {
+        sections.push({ name, text: fitSection(name, await render()) });
+      } catch (error) {
+        failures.set(name, error);
+        sections.push({ name, text: undefined });
+      }
+    }
+
+    await renderSection('soul', () => {
+      if (discoveryFailed) throw discoveryError;
+      return discovery!.soul.trim() || undefined;
+    });
+    await renderSection('available_tools_and_skills', () => {
+      if (discoveryFailed) throw discoveryError;
+      return renderDiscovery(discovery!);
+    });
+    await renderSection('current_state', async () =>
+      renderMemory(await options.readMemorySnapshot(input, context))
+    );
+
+    return { sections, failures };
   }
 
   const renderCache = new WeakMap<object, Promise<PromptRenderResult>>();
