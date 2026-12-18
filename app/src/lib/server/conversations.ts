@@ -38,17 +38,30 @@ export async function getConversation(runtime: AgentRuntime, rawId: string): Pro
 
 const SCAN_PAGE_SIZE = 200;
 
-async function allConversationRecords(runtime: AgentRuntime): Promise<ConversationRecord[]> {
-  const records: ConversationRecord[] = [];
+type PagedResult<T> = { readonly items: readonly T[]; readonly next?: Cursor };
+
+/** Yield pages from a cursor-paginated scan until the final page. */
+async function* pagedPages<T>(
+  fetchPage: (cursor: Cursor | undefined) => Promise<PagedResult<T>>
+): AsyncGenerator<PagedResult<T>> {
   let cursor: Cursor | undefined;
   for (;;) {
-    const page = await runtime.harness.commit(
+    const page = await fetchPage(cursor);
+    yield page;
+    if (!page.next) return;
+    cursor = page.next;
+  }
+}
+
+async function allConversationRecords(runtime: AgentRuntime): Promise<ConversationRecord[]> {
+  const records: ConversationRecord[] = [];
+  for await (const page of pagedPages((cursor) =>
+    runtime.harness.commit(
       (tx) => tx.scanConversations({ order: 'descending' }, SCAN_PAGE_SIZE, cursor),
       BACKGROUND_CONTEXT
-    );
+    )
+  )) {
     records.push(...page.items);
-    if (!page.next) break;
-    cursor = page.next;
   }
   return records;
 }
@@ -75,18 +88,11 @@ export async function listConversations(runtime: AgentRuntime): Promise<Conversa
 const TITLE_PAGE_SIZE = 10;
 
 async function findTitle(conversation: Conversation): Promise<string> {
-  let cursor: Cursor | undefined;
-  for (;;) {
-    const page = await conversation.entries(
-      { order: 'ascending' },
-      TITLE_PAGE_SIZE,
-      cursor,
-      BACKGROUND_CONTEXT
-    );
+  for await (const page of pagedPages((cursor) =>
+    conversation.entries({ order: 'ascending' }, TITLE_PAGE_SIZE, cursor, BACKGROUND_CONTEXT)
+  )) {
     const title = deriveTitle(page.items);
     if (title !== undefined) return title;
-    if (!page.next) break;
-    cursor = page.next;
   }
   return 'New conversation';
 }
