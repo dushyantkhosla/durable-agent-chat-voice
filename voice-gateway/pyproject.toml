@@ -40,6 +40,7 @@ packages = ["src/voice_gateway"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 asyncio_mode = "auto"
 addopts = "-q"
 filterwarnings = [
