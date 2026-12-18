@@ -19,6 +19,11 @@ export function expectedToken(): string {
   return process.env.PWA_AUTH_TOKEN || DEFAULT_DEV_TOKEN;
 }
 
+/** Session cookies get Secure only when the operator opts in for HTTPS. */
+export function cookieSecure(env: Record<string, string | undefined> = process.env): boolean {
+  return env.COOKIE_SECURE === 'true';
+}
+
 function safeEqual(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
