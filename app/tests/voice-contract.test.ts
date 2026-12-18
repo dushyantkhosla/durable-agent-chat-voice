@@ -5,6 +5,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SESSION_COOKIE, sessionCookieValue } from '../src/lib/server/auth.ts';
+import { MAX_MESSAGE_CHARS, validateMessageContent } from '../src/lib/server/message-limit.ts';
 
 type GoldenVector = { token: string; digest: string };
 
@@ -14,6 +15,7 @@ type VoiceContract = {
     derivation_suffix: string;
     golden_vectors: GoldenVector[];
   };
+  message_max_chars: number;
 };
 
 const contract = JSON.parse(
@@ -47,4 +49,16 @@ describe('voice contract: session cookie', () => {
       }
     });
   }
+});
+
+describe('voice contract: message character cap', () => {
+  it('uses the contract character cap and enforces it at the boundary', () => {
+    const cap = contract.message_max_chars;
+    assert.equal(MAX_MESSAGE_CHARS, cap);
+    const atCap = 'a'.repeat(cap);
+    assert.deepEqual(validateMessageContent(atCap), { ok: true, content: atCap });
+    const overCap = validateMessageContent('a'.repeat(cap + 1));
+    assert.equal(overCap.ok, false);
+    if (!overCap.ok) assert.match(overCap.error, new RegExp(String(cap)));
+  });
 });

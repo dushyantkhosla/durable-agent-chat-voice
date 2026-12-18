@@ -16,5 +16,6 @@
         "digest": "7d2f86d6dc221f60bda9152bc4216033f1d977137b5e52468f31fd3cbd16df8e"
       }
     ]
-  }
+  },
+  "message_max_chars": 12000
 }
