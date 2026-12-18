@@ -1,9 +1,28 @@
 import { constants } from 'node:fs';
-import { access, readFile, readdir } from 'node:fs/promises';
+import { access, open, readFile, readdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export type DiscoveredSkill = { name: string; description: string; path: string };
 export type WorkspaceDiscovery = { soul: string; skills: DiscoveredSkill[]; scripts: string[] };
+
+/** Only frontmatter and the fallback first line are parsed; body stays progressive disclosure. */
+const SKILL_HEAD_BYTES = 16 * 1024;
+
+const renderDiscoveries = new WeakMap<object, Promise<WorkspaceDiscovery>>();
+
+/**
+ * Share one discovery pass across all prompt sections rendered for a single
+ * model request. Sections receive the same `input` object per render; a new
+ * render has a new object, so later edits and new skills are seen next turn.
+ */
+export function discoverWorkspaceForRender(input: object, workspaceDir: string): Promise<WorkspaceDiscovery> {
+  let discovery = renderDiscoveries.get(input);
+  if (!discovery) {
+    discovery = discoverWorkspace(workspaceDir);
+    renderDiscoveries.set(input, discovery);
+  }
+  return discovery;
+}
 
 /**
  * Scanned before every model turn. Pi Durable does not auto-discover soul.md,
@@ -24,12 +43,26 @@ async function discoverSkills(skillsDir: string): Promise<DiscoveredSkill[]> {
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
     const path = join(skillsDir, entry.name, 'SKILL.md');
-    const body = await readFile(path, 'utf8').catch(() => undefined);
-    if (body === undefined) continue;
-    const { name, description } = parseFrontmatter(body, entry.name);
+    const head = await readSkillHead(path);
+    if (head === undefined) continue;
+    const { name, description } = parseFrontmatter(head, entry.name);
     skills.push({ name, description, path });
   }
   return skills.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function readSkillHead(path: string): Promise<string | undefined> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(path, 'r');
+    const buffer = Buffer.allocUnsafe(SKILL_HEAD_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, SKILL_HEAD_BYTES, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 /** Parse only YAML frontmatter name/description; the body stays progressive disclosure. */

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -21,6 +24,7 @@ def _env_int(name: str, default: int) -> int:
     try:
         return int(raw)
     except ValueError:
+        log.warning("Invalid %s=%r; using default %s", name, raw.strip(), default)
         return default
 
 
@@ -31,6 +35,7 @@ def _env_float(name: str, default: float) -> float:
     try:
         return float(raw)
     except ValueError:
+        log.warning("Invalid %s=%r; using default %s", name, raw.strip(), default)
         return default
 
 
