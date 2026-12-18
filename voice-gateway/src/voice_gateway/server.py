@@ -18,14 +18,14 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .audio_vad import create_vad_backend
+from .audio_vad import FRAME_MS, INPUT_SAMPLE_RATE, create_vad_backend
 from .config import Settings
 from .mock_agent import MockAgentBridge
 from .pi_bridge import AgentBridge, PiDurableBridge, PiDurableError
 from .protocol import dumps
 from .session import VoiceSession
 from .stt import STTEngine, create_stt_engine
-from .tts import TTSEngine, create_tts_engine
+from .tts import OUTPUT_SAMPLE_RATE, TTSEngine, create_tts_engine
 
 log = logging.getLogger("voice_gateway")
 
@@ -204,7 +204,7 @@ def create_app(
                 "tts": tts.status(),
             },
             "barge_in_mode": settings.barge_in_mode,
-            "sample_rates": {"input": settings.input_sample_rate, "output": tts.sample_rate},
+            "sample_rates": {"input": INPUT_SAMPLE_RATE, "output": OUTPUT_SAMPLE_RATE},
         }
 
     @app.get("/healthz")
@@ -218,9 +218,9 @@ def create_app(
             "agent": "Mock Agent" if settings.mock_agent else settings.agent_name,
             "mock_agent": settings.mock_agent,
             "barge_in_mode": settings.barge_in_mode,
-            "sample_rates": {"input": settings.input_sample_rate, "output": tts.sample_rate},
+            "sample_rates": {"input": INPUT_SAMPLE_RATE, "output": OUTPUT_SAMPLE_RATE},
             "slow_cue_seconds": settings.slow_cue_seconds if settings.slow_cue_enabled else None,
-            "input_frame_ms": 32,
+            "input_frame_ms": FRAME_MS,
         }
 
     def require_auth(request: Request) -> JSONResponse | None:

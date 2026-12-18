@@ -319,7 +319,9 @@ Use settings/env overrides for other voices/languages; the adapters are delibera
 
 ## Configuration
 
-All settings are environment variables; `.env.example` is the complete annotated list. Important ones:
+All settings are environment variables; `.env.example` is the complete annotated list. Audio sample rates
+and framing are fixed by the Voice contract (16 kHz / 32 ms input, 24 kHz output), not configuration;
+legacy `INPUT_SAMPLE_RATE` / `OUTPUT_SAMPLE_RATE` environment variables are ignored. Important ones:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -344,8 +346,10 @@ All settings are environment variables; `.env.example` is the complete annotated
 | `MAX_CHUNK_CHARS` | `320` | Upper bound for a sanitized TTS chunk. |
 | `MAX_SPOKEN_WORDS`, `SPEECH_BUDGET_OFFER_TEXT` | `90`, `Want me to go on?` | Per-turn spoken-answer ceiling backstop (0 disables) and its fallback offer. |
 
-`GET /api/config` exposes only non-sensitive presentation settings. `GET /api/health` reports the
-gateway, agent reachability, and engine load state (it does not load models).
+`GET /api/config` exposes only non-sensitive presentation settings. Both `/api/config` and
+`/api/health` report the fixed contract `sample_rates` (`{"input": 16000, "output": 24000}`), and
+`/api/config` reports `input_frame_ms` (`32`); `GET /api/health` reports the gateway, agent
+reachability, and engine load state (it does not load models).
 
 ## HTTP and WebSocket surface
 

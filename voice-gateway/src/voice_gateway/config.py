@@ -91,10 +91,6 @@ class Settings:
     )
     silero_vad_sha256: str = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
 
-    # Audio contract.
-    input_sample_rate: int = 16000
-    output_sample_rate: int = 24000
-
     # Silero VAD + segmentation.
     vad_threshold: float = 0.5
     vad_negative_threshold: float = 0.35
@@ -119,8 +115,6 @@ class Settings:
             raise ValueError("BARGE_IN_MODE must be 'interrupt' or 'steer'")
         if self.max_spoken_words < 0:
             raise ValueError("MAX_SPOKEN_WORDS must be zero or greater")
-        if not 8000 <= self.input_sample_rate <= 48000:
-            raise ValueError("INPUT_SAMPLE_RATE is out of range")
         if self.vad_min_silence_ms < 64:
             raise ValueError("VAD_MIN_SILENCE_MS must be at least 64")
         if self.vad_threshold <= 0 or self.vad_threshold >= 1:
@@ -199,8 +193,6 @@ class Settings:
             tts_onnx_voices_sha256=os.getenv("TTS_ONNX_VOICES_SHA256", cls.tts_onnx_voices_sha256),
             silero_vad_url=os.getenv("SILERO_VAD_URL", cls.silero_vad_url),
             silero_vad_sha256=os.getenv("SILERO_VAD_SHA256", cls.silero_vad_sha256),
-            input_sample_rate=_env_int("INPUT_SAMPLE_RATE", 16000),
-            output_sample_rate=_env_int("OUTPUT_SAMPLE_RATE", 24000),
             vad_threshold=_env_float("VAD_THRESHOLD", 0.5),
             vad_negative_threshold=_env_float("VAD_NEGATIVE_THRESHOLD", 0.35),
             vad_min_speech_ms=_env_int("VAD_MIN_SPEECH_MS", 128),
