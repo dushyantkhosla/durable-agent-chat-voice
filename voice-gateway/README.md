@@ -395,7 +395,8 @@ voice-gateway/
 │   ├── tts.py                     # MLX/ONNX Kokoro + fake engine
 │   ├── pi_bridge.py               # REST/SSE/UDS client and incremental ConversationView reducer
 │   ├── mock_agent.py              # deterministic standalone bridge + automatic mock memory
-│   ├── session.py                 # TurnStateMachine + VoiceSession orchestration
+│   ├── speech_ownership.py        # single speech-ownership controller (events in/actions out)
+│   ├── session.py                 # VoiceSession I/O adapter for controller actions
 │   ├── server.py                  # FastAPI app, WebSocket endpoint, CLI
 │   └── downloads.py               # atomic cached model downloads
 ├── static/
@@ -407,7 +408,8 @@ voice-gateway/
     ├── test_audio_vad.py
     ├── test_pi_bridge.py
     ├── test_bridge_transport.py   # real HTTP + Unix-socket protocol tests
-    ├── test_session.py            # state machine + full session with fake engines
+    ├── test_speech_ownership.py   # controller sequence-replay tests (no asyncio)
+    ├── test_session.py            # full session with fake engines
     └── test_server.py             # FastAPI/TestClient WebSocket tests
 ```
 
@@ -449,8 +451,8 @@ The suite covers:
   at every byte boundary; bounded chunks; no splitting inside protected spans.
 - **VAD:** PCM framing, onset confirmation/pre-roll, short-noise rejection, silence hangover, force-end on
   push-to-talk release, brief-word acceptance, max-length cutoff.
-- **Barge-in state machine:** stop + abort once per onset, no abort for tail-only audio, steer only while
-  the run is still active, cue-once conditions.
+- **Speech ownership controller:** sequence-replay action lists for stop + abort once per onset, no abort
+  for tail-only audio, steer only while the run is still active, greeting suppression, cue-once conditions.
 - **Session integration (fake engines + mock agent):** voice round trip with binary PCM and streamed
   sentences; text turns never spoken; default abort/replacement flow with no stale audio after
   `stop_audio`; steer flow; reconnect mid-run with zero replayed audio/TTS; slow cue once; typing during

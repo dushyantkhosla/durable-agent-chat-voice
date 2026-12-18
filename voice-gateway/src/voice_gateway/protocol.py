@@ -60,6 +60,8 @@ from .audio_vad import FRAME_BYTES
 
 INPUT_FRAME_SAMPLES = FRAME_BYTES // 2
 OUTPUT_SEGMENT_MS = 100
+# Shared Voice contract cap (contracts/voice-contract.json message_max_chars).
+MAX_MESSAGE_CHARS = 12_000
 # One client binary frame is a small worklet-sized audio chunk; anything
 # larger is rejected instead of being buffered.
 MAX_AUDIO_FRAME_BYTES = 1024 * 1024
