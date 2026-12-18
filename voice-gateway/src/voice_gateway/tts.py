@@ -19,7 +19,7 @@ import numpy as np
 
 from .audio_vad import float32_to_pcm16le
 from .config import Settings
-from .downloads import ensure_cached_file
+from .downloads import ensure_cached_file, revision_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -114,10 +114,9 @@ class MLXKokoroTTS(_KokoroBase):
                 "or set TTS_ENGINE=onnx/fake."
             ) from exc
         log.info("Loading MLX Kokoro model %s (first use may download weights)", self.model)
-        kwargs: dict[str, Any] = {}
-        if self.revision and self.model == MLX_KOKORO_MODEL:
-            kwargs["revision"] = self.revision
-        return load_model(self.model, **kwargs)
+        return load_model(
+            self.model, **revision_kwargs(self.model, MLX_KOKORO_MODEL, self.revision)
+        )
 
     def _infer(self, text: str) -> bytes:  # pragma: no cover - optional dependency
         import mlx.core as mx

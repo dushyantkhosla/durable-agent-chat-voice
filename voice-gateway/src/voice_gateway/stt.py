@@ -14,6 +14,7 @@ import numpy as np
 
 from .audio_vad import pcm16le_to_float32
 from .config import Settings
+from .downloads import revision_kwargs
 
 log = logging.getLogger(__name__)
 
@@ -92,12 +93,10 @@ class MLXParakeetSTT(_ParakeetBase):
                 "or set STT_ENGINE=onnx/fake."
             ) from exc
         log.info("Loading MLX Parakeet model %s (first use may download weights)", self.model)
-        # mlx-audio resolves local paths and Hugging Face repos itself. Pin the
-        # default repo to an immutable commit; user overrides stay untouched.
-        kwargs: dict[str, Any] = {}
-        if self.revision and self.model == MLX_PARAKEET_MODEL:
-            kwargs["revision"] = self.revision
-        return load(self.model, **kwargs)
+        # mlx-audio resolves local paths and Hugging Face repos itself.
+        return load(
+            self.model, **revision_kwargs(self.model, MLX_PARAKEET_MODEL, self.revision)
+        )
 
     def _infer(self, pcm16: bytes) -> str:  # pragma: no cover - optional dependency
         import mlx.core as mx
@@ -138,9 +137,10 @@ class OnnxParakeetSTT(_ParakeetBase):
                 "or set STT_ENGINE=mlx/fake."
             ) from exc
         log.info("Loading ONNX Parakeet model %s (first use may download weights)", self.model)
-        kwargs: dict[str, Any] = {"providers": ["CPUExecutionProvider"]}
-        if self.revision and self.model == ONNX_PARAKEET_MODEL:
-            kwargs["revision"] = self.revision
+        kwargs: dict[str, Any] = {
+            "providers": ["CPUExecutionProvider"],
+            **revision_kwargs(self.model, ONNX_PARAKEET_MODEL, self.revision),
+        }
         return onnx_asr.load_model(self.model, **kwargs)
 
     def _infer(self, pcm16: bytes) -> str:  # pragma: no cover - optional dependency
