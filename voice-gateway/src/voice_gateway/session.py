@@ -1,8 +1,10 @@
-"""One live voice/text session: VAD capture, turn ownership, barge-in, TTS queue.
+"""One live voice/text session: VAD capture, TTS queue, and ownership adapter.
 
-The pure :class:`TurnStateMachine` owns the barge-in decisions and is tested
-without audio. :class:`VoiceSession` wires it to the WebSocket transport, the
-Pi Durable bridge, VAD/STT/TTS engines, and the browser audio epochs.
+:class:`SpeechOwnershipController` owns all speech-ownership state and
+decisions behind events-in/actions-out. :class:`VoiceSession` translates
+transport/bridge/TTS happenings into controller events and executes the
+returned actions as I/O against the WebSocket transport, the Pi Durable
+bridge, VAD/STT/TTS engines, and the browser audio epochs.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from .pi_bridge import (
     RunStarted,
     TextDelta,
 )
+from . import speech_ownership as ownership
 from .protocol import MAX_MESSAGE_CHARS, PcmFramer, segment_pcm
 from .stt import STTEngine
 from .text_sanitizer import SpeechTextChunker, count_spoken_words
@@ -46,102 +49,6 @@ GREETING_TEXT = "Hi, I'm your personal assistant. How can I help you?"
 # Voice-originated turns are marked so the agent can switch to spoken-style
 # replies (see workspace/soul.md "Voice turns"). Chat rendering hides this tag.
 VOICE_TURN_PREFIX = "[voice] "
-
-
-# ---------------------------------------------------------------------------
-# Pure turn/barge-in state machine
-# ---------------------------------------------------------------------------
-
-
-class TurnStateMachine:
-    """Tracks speech ownership and barge-in decisions for one session.
-
-    Actions are plain strings so the state machine stays independent of I/O:
-
-    * ``"stop_audio"``   -- flush browser audio, cancel queued/in-flight TTS.
-    * ``"abort_remote"`` -- send Pi Durable's abort request at speech onset.
-    """
-
-    def __init__(self, mode: str = "interrupt") -> None:
-        if mode not in {"interrupt", "steer"}:
-            raise ValueError("mode must be 'interrupt' or 'steer'")
-        self.mode = mode
-        self.remote_active = False
-        self.owned_run_key: str | None = None
-        self.speakable_generation: str | None = None
-        self._abort_sent = False
-        self._steer_requested = False
-
-    def set_remote(self, active: bool) -> None:
-        self.remote_active = active
-        if not active:
-            self._abort_sent = False
-            self._steer_requested = False
-
-    def claim_owned_run(self, run_key: str) -> None:
-        self.owned_run_key = run_key
-        self.speakable_generation = None
-
-    def release_owned_run(self) -> None:
-        self.owned_run_key = None
-        self.speakable_generation = None
-
-    def arm_generation(self, generation: str, *, run_key: str | None = None) -> bool:
-        """Mark a generation as speakable for the owned run."""
-        if run_key is not None and run_key != self.owned_run_key:
-            return False
-        self.speakable_generation = generation
-        return True
-
-    def on_speech_onset(self, *, remote_active: bool, output_active: bool) -> list[str]:
-        """Return the actions for a confirmed VAD onset.
-
-        Repeated onsets during one barge-in do not send a second abort. In
-        steer mode the transcript is submitted cooperatively later instead.
-        """
-        actions: list[str] = []
-        if output_active:
-            actions.append("stop_audio")
-        if remote_active:
-            if self.mode == "interrupt":
-                if not self._abort_sent:
-                    actions.append("abort_remote")
-                    self._abort_sent = True
-            else:
-                self._steer_requested = True
-        return actions
-
-    def on_transcript_ready(self, *, remote_active: bool) -> Literal["normal", "steer"]:
-        """Choose how a finalized voice transcript is submitted."""
-        steer = self.mode == "steer" and self._steer_requested and remote_active
-        self._abort_sent = False
-        self._steer_requested = False
-        return "steer" if steer else "normal"
-
-    def on_remote_run_ended(self) -> None:
-        self.remote_active = False
-        self._abort_sent = False
-        self._steer_requested = False
-
-    def cue_due(
-        self,
-        *,
-        now: float,
-        last_text_activity: float,
-        delay: float,
-        owned: bool,
-        remote_active: bool,
-        output_active: bool,
-        cue_spoken: bool,
-    ) -> bool:
-        """Whether the one-per-turn slow-tool status cue should be voiced."""
-        return (
-            not cue_spoken
-            and owned
-            and remote_active
-            and not output_active
-            and (now - last_text_activity) >= delay
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -158,19 +65,6 @@ class SessionTransport(Protocol):
 
 
 @dataclass
-class _PendingVoice:
-    token: int
-    text: str
-    request_id: str
-
-
-@dataclass
-class _SteerClaim:
-    token: int
-    target_run_key: str | None
-
-
-@dataclass
 class _TTSJob:
     id: int
     text: str
@@ -181,7 +75,6 @@ class _TTSJob:
 @dataclass
 class _SessionCounters:
     utterance: int = 0
-    turn: int = 0
     job: int = 0
     segment: int = 0
 
@@ -212,7 +105,7 @@ class VoiceSession:
         self.tts = tts
         self.vad_factory = vad_factory
         self.greet = greet
-        self.machine = TurnStateMachine(settings.barge_in_mode)
+        self.controller = ownership.SpeechOwnershipController(settings.barge_in_mode)
 
         self.subscription: AgentSubscription | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -229,39 +122,22 @@ class VoiceSession:
         self._submit_lock = asyncio.Lock()
         self._counters = _SessionCounters()
 
-        # Agent-side state (synced display, never replayed as speech).
+        # Agent-side display state (synced, never replayed as speech).
         self.messages: list[ChatMessage] = []
-        self.remote_active = False
-        self.remote_run_key: str | None = None
         self.remote_phase: Literal["idle", "thinking", "working"] = "idle"
         self.remote_partial = ""
         self._last_transcript_signature: tuple[Any, ...] | None = None
         self._last_state = ""
-
-        # Speech ownership. A run only speaks when this connection's voice
-        # submission claimed it and a generation was armed after that claim.
-        self.owned_run_key: str | None = None
-        self.speakable_generation: str | None = None
-        # The run key of a just-ended owned run, so an immediate tool-round
-        # continuation run (a new Pi task for the same input) keeps speaking.
-        self.continuation_run_key: str | None = None
-        self.current_generation_key: str | None = None
-        self.current_generation_run: str | None = None
-        self.pending_voice: _PendingVoice | None = None
-        self.steer_claim: _SteerClaim | None = None
         self.chunker = SpeechTextChunker(max_chunk_chars=settings.max_chunk_chars)
 
         # Audio output epochs and pipeline bookkeeping.
         self.generation = 0
         self.output_active = False
-        self.greeting_active = False
         self.tts_pending = 0
         self.browser_drained_generation: int | None = None
         self.tts_queue: deque[_TTSJob] = deque()
         self.tts_event = asyncio.Event()
         self.inflight_job: _TTSJob | None = None
-        self.cue_spoken_turn = -1
-        self.last_text_activity = 0.0
 
         # Spoken-answer word budget for the current owned voice turn: a defensive
         # backstop when the agent ignores the short-spoken-reply prompt contract.
@@ -276,11 +152,24 @@ class VoiceSession:
         self.segmenter: VadSegmenter | None = None
         self.framer = PcmFramer()
 
+    # Read-only views of controller ownership state (no mirrored fields).
+    @property
+    def owned_run_key(self) -> str | None:
+        return self.controller.owned_run_key
+
+    @property
+    def speakable_generation(self) -> str | None:
+        return self.controller.speakable_generation
+
+    @property
+    def steer_claim(self) -> ownership.SteerClaim | None:
+        return self.controller.steer_claim
+
     # -- lifecycle ---------------------------------------------------------
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self.last_text_activity = self._loop.time()
+        self.controller.handle(ownership.SessionStarted(), now=self._now())
         await self._send_json(
             {
                 "type": "session",
@@ -308,9 +197,10 @@ class VoiceSession:
             # written to memory/conversation. Speech during the greeting is
             # captured as a normal turn without cutting the introduction off.
             self.greet = False
-            self.greeting_active = True
-            await self._send_json({"type": "greeting", "text": GREETING_TEXT})
-            self._enqueue_tts(GREETING_TEXT, "greeting")
+            actions = self.controller.handle(ownership.GreetingRequested(), now=self._now())
+            if "speak_greeting" in actions:
+                await self._send_json({"type": "greeting", "text": GREETING_TEXT})
+                self._enqueue_tts(GREETING_TEXT, "greeting")
             await self._emit_state()
         try:
             while not self.closed:
@@ -332,7 +222,7 @@ class VoiceSession:
         if self.closed:
             return
         self.closed = True
-        self.greeting_active = False
+        self.controller.handle(ownership.SessionClosed(), now=self._now())
         self.tts_event.set()
         tasks = [self._agent_task, self._tts_task, self._cue_task, self._abort_task, self._transcribe_task, *self._text_tasks]
         for task in tasks:
@@ -383,7 +273,7 @@ class VoiceSession:
             {
                 "type": "state",
                 "state": state,
-                "active": self.remote_active,
+                "active": self.controller.remote_active,
                 "speaking": self.output_active,
             }
         )
@@ -393,9 +283,9 @@ class VoiceSession:
             return self.capture_phase
         if self.output_active:
             return "speaking"
-        if self.remote_active:
+        if self.controller.remote_active:
             return "working" if self.remote_phase == "working" else "thinking"
-        if self.pending_voice is not None or self.steer_claim is not None:
+        if self.controller.has_pending_turn:
             return "thinking"
         return "idle"
 
@@ -452,16 +342,18 @@ class VoiceSession:
     async def _on_snapshot(self, event: AgentSnapshot) -> None:
         self.messages = list(event.messages)
         self.remote_phase = event.phase
-        if event.run_key is not None:
-            self.remote_run_key = event.run_key
         now = self._now()
         first = not self.ready.is_set()
+        self.controller.handle(
+            ownership.SnapshotReceived(
+                active=event.active,
+                run_key=event.run_key,
+                initial=first,
+            ),
+            now=now,
+        )
 
         if first:
-            self.remote_active = event.active
-            self.machine.set_remote(event.active)
-            if event.active:
-                self.last_text_activity = now
             self._last_transcript_signature = (
                 tuple((m.id, m.role, m.text) for m in self.messages),
                 bool(event.active),
@@ -485,8 +377,6 @@ class VoiceSession:
             return
 
         if event.active:
-            self.remote_active = True
-            self.machine.set_remote(True)
             # Send committed transcript changes or a baseline partial that the
             # delta stream did not produce (attach/reconnect).
             previous_partial = self.remote_partial
@@ -503,91 +393,41 @@ class VoiceSession:
         await self._emit_state()
 
     async def _on_run_started(self, event: RunStarted) -> None:
-        self.remote_active = True
         self.remote_phase = "thinking"
-        self.remote_run_key = event.run_key
         self.remote_partial = ""
-        self.machine.set_remote(True)
-        if event.resumed:
-            # Attach/reconnect: never claim or replay an existing run.
-            if self.owned_run_key is not None and self.owned_run_key != event.run_key:
-                self._detach_speech_ownership()
-            self.continuation_run_key = None
-            await self._emit_state()
-            return
-
-        if self.pending_voice is not None and self.owned_run_key is None:
-            pending = self.pending_voice
-            self.pending_voice = None
-            self.steer_claim = None
-            self._claim_owned_run(event.run_key, pending.token)
-        elif (
-            event.continuation
-            and self.owned_run_key is None
-            and self.continuation_run_key is not None
-        ):
-            self.pending_voice = None
-            self.steer_claim = None
-            self._claim_owned_run(event.run_key, self._counters.utterance)
-        else:
-            self.continuation_run_key = None
+        actions = self.controller.handle(
+            ownership.RunStarted(
+                run_key=event.run_key,
+                resumed=event.resumed,
+                continuation=event.continuation,
+            ),
+            now=self._now(),
+        )
+        await self._run_ownership_actions(actions, stop_reason="barge_in")
         await self._emit_state()
 
-    def _claim_owned_run(self, run_key: str, token: int) -> None:
-        self.owned_run_key = run_key
-        self.continuation_run_key = None
-        self.greeting_active = False
-        self.speakable_generation = None
-        self.machine.claim_owned_run(run_key)
-        self.chunker = SpeechTextChunker(max_chunk_chars=self.settings.max_chunk_chars)
-        self.spoken_answer_words = 0
-        self.speech_budget_capped = False
-        self._counters.turn += 1
-        self.last_text_activity = self._now()
-        self.steer_claim = None
-
     async def _on_generation_started(self, event: GenerationStarted) -> None:
-        self.current_generation_key = event.generation
-        self.current_generation_run = event.run_key
-
-        if event.run_key == self.owned_run_key:
-            if self.speakable_generation is None:
-                self.speakable_generation = event.generation
-                self.machine.arm_generation(event.generation)
-                self.last_text_activity = self._now()
-            elif self.speakable_generation != event.generation:
-                # A new model round within the same owned run (e.g. after a
-                # tool). Speak any unfinished previous fragment first.
-                await self._flush_chunker_to_tts()
-                self.speakable_generation = event.generation
-                self.machine.arm_generation(event.generation)
-                self.last_text_activity = self._now()
-            return
-
-        if self.steer_claim is not None:
-            # Cooperative steer was admitted; this is the first new generation
-            # after admission. It answers the new voice turn.
-            self.pending_voice = None
-            self._claim_owned_run(event.run_key, self.steer_claim.token)
-            self.speakable_generation = event.generation
-            self.machine.arm_generation(event.generation)
+        actions = self.controller.handle(
+            ownership.GenerationStarted(
+                run_key=event.run_key,
+                generation=event.generation,
+            ),
+            now=self._now(),
+        )
+        await self._run_ownership_actions(actions, stop_reason="barge_in")
 
     async def _on_text_delta(self, event: TextDelta) -> None:
         # UI live bubble always receives text, even for unowned/resumed runs.
         self.remote_partial = (self.remote_partial or "") + event.delta
-        self.remote_active = True
+        actions = self.controller.handle(
+            ownership.TextDelta(run_key=event.run_key, generation=event.generation),
+            now=self._now(),
+        )
         await self._send_json(
             {"type": "assistant_delta", "delta": event.delta, "run_key": event.run_key}
         )
-
-        if (
-            event.run_key != self.owned_run_key
-            or self.speakable_generation is None
-            or event.generation != self.speakable_generation
-        ):
+        if "speak" not in actions:
             return
-
-        self.last_text_activity = self._now()
         chunks = self.chunker.feed(event.delta)
         if chunks:
             self._drop_pending_cues()
@@ -624,21 +464,10 @@ class VoiceSession:
             self._enqueue_tts(chunk, "answer")
 
     async def _on_run_ended(self, event: RunEnded) -> None:
-        if event.run_key == self.owned_run_key:
-            await self._flush_chunker_to_tts()
-            self._detach_speech_ownership()
-            # A tool round may start a fresh Pi Durable task for the same input.
-            self.continuation_run_key = event.run_key
-        if event.run_key == self.remote_run_key:
-            self.remote_active = False
-            self.remote_run_key = None
-            self.remote_phase = "idle"
-            self.remote_partial = ""
-            self.machine.on_remote_run_ended()
-        if self.steer_claim is not None and self.owned_run_key is None and event.run_key == self.steer_claim.target_run_key:
-            # The target ended without a new generation. A fresh run may still
-            # arrive for the steer input (and be claimed via pending_voice).
-            self.steer_claim = None
+        actions = self.controller.handle(
+            ownership.RunEnded(run_key=event.run_key), now=self._now()
+        )
+        await self._run_ownership_actions(actions, stop_reason="barge_in")
         await self._send_json(
             {"type": "assistant_final", "run_key": event.run_key, "text": event.final_text}
         )
@@ -777,34 +606,11 @@ class VoiceSession:
         self._counters.utterance += 1
         await self._send_json({"type": "vad", "event": "speech_start"})
 
-        remote = self.remote_active
-        output = self.output_active
-        if (
-            self.greeting_active
-            and not remote
-            and self.owned_run_key is None
-            and self.pending_voice is None
-            and self.steer_claim is None
-        ):
-            # Let the entry greeting finish. This utterance is still captured
-            # and submitted as a normal user turn; only the greeting is not
-            # flushed before it has had a chance to play.
-            await self._emit_state()
-            return
-        if not remote and not output:
-            await self._emit_state()
-            return
-
-        actions = self.machine.on_speech_onset(remote_active=remote, output_active=output)
-        # From this moment the old run may not speak through this connection.
-        self.pending_voice = None
-        self.steer_claim = None
-        if "stop_audio" in actions and self.output_active:
-            await self._flush_output("barge_in")
-        else:
-            self._detach_speech_ownership()
-        if "abort_remote" in actions:
-            self._start_abort()
+        actions = self.controller.handle(
+            ownership.SpeechOnset(output_active=self.output_active),
+            now=self._now(),
+        )
+        await self._run_ownership_actions(actions, stop_reason="barge_in")
         await self._emit_state()
 
     async def _on_speech_end(self, audio: bytes) -> None:
@@ -878,35 +684,37 @@ class VoiceSession:
         if serial != self._counters.utterance or self.closed:
             return
 
-        mode = self.machine.on_transcript_ready(remote_active=self.remote_active)
+        actions = self.controller.handle(
+            ownership.TranscriptReady(token=serial), now=self._now()
+        )
         request_id = f"voice-{uuid.uuid4().hex}"
-        pending = _PendingVoice(token=serial, text=text, request_id=request_id)
-        self.pending_voice = pending
         marked = f"{VOICE_TURN_PREFIX}{text}"
         try:
-            if mode == "steer":
-                target_run_key = self.remote_run_key
+            if "submit_steer" in actions:
                 await self.bridge.submit(
                     self.conversation_id, marked, when_busy="steer", request_id=request_id
                 )
                 if serial != self._counters.utterance or self.closed:
                     return
-                if self.owned_run_key is None and self.pending_voice is not None:
-                    # If Pi keeps the same run for a steered turn, no new
-                    # RunStarted will arrive. The first new generation after
-                    # admission will arm and claim it.
-                    self.steer_claim = _SteerClaim(token=serial, target_run_key=target_run_key)
+                self.controller.handle(
+                    ownership.VoiceSubmitAdmitted(token=serial), now=self._now()
+                )
             else:
                 await self.bridge.submit(
                     self.conversation_id, marked, when_busy=None, request_id=request_id
                 )
+                self.controller.handle(
+                    ownership.VoiceSubmitAdmitted(token=serial), now=self._now()
+                )
         except asyncio.CancelledError:
-            self.pending_voice = None
+            self.controller.handle(
+                ownership.VoiceSubmitCancelled(token=serial), now=self._now()
+            )
             raise
         except Exception as exc:
-            if self.pending_voice is pending:
-                self.pending_voice = None
-            self.steer_claim = None
+            self.controller.handle(
+                ownership.VoiceSubmitFailed(token=serial), now=self._now()
+            )
             log.warning("Voice submit failed: %s", exc)
             await self._send_error(f"Could not send your message to the agent: {exc}", recoverable=True)
         await self._emit_state()
@@ -921,10 +729,10 @@ class VoiceSession:
         run is interrupted in the default mode.
         """
         await self._send_json({"type": "user_transcript", "modality": "voice", "text": text})
-        if self.output_active:
-            await self._flush_output("say")
-        if self.remote_active and self.machine.mode == "interrupt":
-            self._start_abort()
+        actions = self.controller.handle(
+            ownership.SayRequested(output_active=self.output_active), now=self._now()
+        )
+        await self._run_ownership_actions(actions, stop_reason="say")
         async with self._submit_lock:
             if self.closed:
                 return
@@ -933,18 +741,16 @@ class VoiceSession:
 
     async def _handle_text(self, text: str) -> None:
         # Typing stops local speech immediately but never aborts the agent run.
-        self.pending_voice = None
-        self.steer_claim = None
-        if self.output_active:
-            await self._flush_output("text")
-        else:
-            self._detach_speech_ownership()
+        actions = self.controller.handle(
+            ownership.TextRequested(output_active=self.output_active), now=self._now()
+        )
+        await self._run_ownership_actions(actions, stop_reason="text")
         await self._emit_state()
 
         async with self._submit_lock:
             if self.closed:
                 return
-            when_busy = "followUp" if self.remote_active else None
+            when_busy = "followUp" if self.controller.remote_active else None
             try:
                 await self.bridge.submit(
                     self.conversation_id,
@@ -962,13 +768,29 @@ class VoiceSession:
     def _now(self) -> float:
         return asyncio.get_running_loop().time()
 
-    def _detach_speech_ownership(self) -> None:
-        self.owned_run_key = None
-        self.speakable_generation = None
-        self.continuation_run_key = None
-        self.steer_claim = None
-        self.machine.release_owned_run()
+    def _reset_chunker(self) -> None:
         self.chunker = SpeechTextChunker(max_chunk_chars=self.settings.max_chunk_chars)
+
+    def _start_owned_turn(self) -> None:
+        self._reset_chunker()
+        self.spoken_answer_words = 0
+        self.speech_budget_capped = False
+
+    async def _run_ownership_actions(self, actions: list[str], *, stop_reason: str) -> None:
+        for action in actions:
+            if action == "stop_audio":
+                await self._flush_output(stop_reason)
+            elif action == "abort_remote":
+                self._start_abort()
+            elif action == "reset_chunker":
+                self._reset_chunker()
+            elif action == "claim_turn":
+                self._start_owned_turn()
+            elif action == "flush_speech":
+                await self._flush_chunker_to_tts()
+            elif action == "remote_idle":
+                self.remote_phase = "idle"
+                self.remote_partial = ""
 
     async def _flush_output(self, reason: str) -> None:
         """Invalidate all queued/in-flight speech and tell the browser to flush."""
@@ -976,13 +798,12 @@ class VoiceSession:
         new_generation = self.generation
         was_active = self.output_active
         self.output_active = False
-        self.greeting_active = False
         self.tts_pending = 0
         self.tts_queue.clear()
         self.tts_event.clear()
         self.browser_drained_generation = None
         self.inflight_job = None
-        self._detach_speech_ownership()
+        self._reset_chunker()
         await self._send_json({"type": "stop_audio", "generation": new_generation, "reason": reason})
         if was_active:
             await self._emit_state()
@@ -1117,7 +938,7 @@ class VoiceSession:
         if self.tts_pending == 0 and self.browser_drained_generation == generation:
             if self.output_active:
                 self.output_active = False
-                self.greeting_active = False
+                self.controller.handle(ownership.OutputFinished(), now=self._now())
                 await self._emit_state()
 
     # -- slow-tool cue -----------------------------------------------------
@@ -1128,20 +949,14 @@ class VoiceSession:
                 await asyncio.sleep(0.1)
                 if not self.settings.slow_cue_enabled or not self.settings.slow_cue_text.strip():
                     continue
-                if not self.remote_active or self.owned_run_key is None:
-                    continue
-                if self.owned_run_key != self.remote_run_key:
-                    continue
-                if self.machine.cue_due(
+                actions = self.controller.handle(
+                    ownership.CueTick(
+                        delay=self.settings.slow_cue_seconds,
+                        output_active=self.output_active,
+                    ),
                     now=self._now(),
-                    last_text_activity=self.last_text_activity,
-                    delay=self.settings.slow_cue_seconds,
-                    owned=True,
-                    remote_active=self.remote_active,
-                    output_active=self.output_active,
-                    cue_spoken=self.cue_spoken_turn == self._counters.turn,
-                ):
-                    self.cue_spoken_turn = self._counters.turn
+                )
+                if "cue" in actions:
                     self._enqueue_tts(self.settings.slow_cue_text, "cue")
                     await self._send_json({"type": "cue", "text": self.settings.slow_cue_text})
                     await self._emit_state()

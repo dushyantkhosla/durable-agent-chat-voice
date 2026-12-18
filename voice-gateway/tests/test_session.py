@@ -22,57 +22,9 @@ from voice_gateway.pi_bridge import (
     TextDelta,
 )
 from voice_gateway.protocol import MAX_AUDIO_FRAME_BYTES
-from voice_gateway.session import VOICE_TURN_PREFIX, TurnStateMachine, VoiceSession
+from voice_gateway.session import VOICE_TURN_PREFIX, VoiceSession
 from voice_gateway.stt import FakeSTTEngine
 from voice_gateway.tts import FakeTTSEngine
-
-
-# ---------------------------------------------------------------------------
-# Pure state machine
-# ---------------------------------------------------------------------------
-
-
-def test_interrupt_machine_stops_audio_and_aborts_once_at_onset() -> None:
-    machine = TurnStateMachine("interrupt")
-    actions = machine.on_speech_onset(remote_active=True, output_active=True)
-    assert actions == ["stop_audio", "abort_remote"]
-    assert machine.on_speech_onset(remote_active=True, output_active=True) == ["stop_audio"]
-    assert machine.on_transcript_ready(remote_active=True) == "normal"
-
-
-def test_machine_does_not_abort_when_only_tail_audio_is_playing() -> None:
-    machine = TurnStateMachine("interrupt")
-    assert machine.on_speech_onset(remote_active=False, output_active=True) == ["stop_audio"]
-
-
-def test_steer_machine_waits_for_transcript_then_steers_if_run_still_active() -> None:
-    machine = TurnStateMachine("steer")
-    assert machine.on_speech_onset(remote_active=True, output_active=True) == ["stop_audio"]
-    machine.set_remote(False)
-    assert machine.on_transcript_ready(remote_active=False) == "normal"
-
-    machine.set_remote(True)
-    assert machine.on_speech_onset(remote_active=True, output_active=False) == []
-    assert machine.on_transcript_ready(remote_active=True) == "steer"
-    assert machine.on_transcript_ready(remote_active=True) == "normal"
-
-
-def test_run_end_clears_pending_barge_flags() -> None:
-    machine = TurnStateMachine("steer")
-    machine.on_speech_onset(remote_active=True, output_active=False)
-    machine.on_remote_run_ended()
-    assert machine.on_transcript_ready(remote_active=False) == "normal"
-
-
-def test_cue_due_requires_owned_active_run_and_idle_output() -> None:
-    base = dict(now=10.0, last_text_activity=7.5, delay=2.0, owned=True, remote_active=True, output_active=False, cue_spoken=False)
-    machine = TurnStateMachine()
-    assert machine.cue_due(**base) is True
-    assert machine.cue_due(**{**base, "cue_spoken": True}) is False
-    assert machine.cue_due(**{**base, "output_active": True}) is False
-    assert machine.cue_due(**{**base, "owned": False}) is False
-    assert machine.cue_due(**{**base, "remote_active": False}) is False
-    assert machine.cue_due(**{**base, "last_text_activity": 9.0}) is False
 
 
 # ---------------------------------------------------------------------------
