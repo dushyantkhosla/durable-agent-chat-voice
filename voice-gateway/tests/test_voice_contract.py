@@ -85,6 +85,10 @@ def test_golden_cookie_vectors_match_gateway_derivation() -> None:
         assert gateway_server.session_cookie_value(token) == expected
 
 
+def test_message_cap_constant_matches_contract() -> None:
+    assert protocol.MAX_MESSAGE_CHARS == CONTRACT["message_max_chars"]
+
+
 def test_message_cap_matches_gateway_text_and_say_frames() -> None:
     cap = CONTRACT["message_max_chars"]
     at_cap = "a" * cap

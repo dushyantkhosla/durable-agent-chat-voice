@@ -34,7 +34,7 @@ from .pi_bridge import (
     RunStarted,
     TextDelta,
 )
-from .protocol import PcmFramer, segment_pcm
+from .protocol import MAX_MESSAGE_CHARS, PcmFramer, segment_pcm
 from .stt import STTEngine
 from .text_sanitizer import SpeechTextChunker, count_spoken_words
 from .tts import TTSEngine
@@ -667,7 +667,7 @@ class VoiceSession:
             text = str(frame.get("text") or "").strip()
             if not text:
                 return
-            if len(text) > 12000:
+            if len(text) > MAX_MESSAGE_CHARS:
                 await self._send_error("Text message is too long.", recoverable=True)
                 return
             await self._send_json(
@@ -680,7 +680,7 @@ class VoiceSession:
             text = str(frame.get("text") or "").strip()
             if not text:
                 return
-            if len(text) > 12000:
+            if len(text) > MAX_MESSAGE_CHARS:
                 await self._send_error("Text message is too long.", recoverable=True)
                 return
             task = asyncio.create_task(self._handle_say(text), name="voice-say-submit")
