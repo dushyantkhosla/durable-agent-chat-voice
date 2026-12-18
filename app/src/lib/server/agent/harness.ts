@@ -17,7 +17,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { CodingTools, createReadTool } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
 import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
-import { discoverWorkspace, renderDiscovery } from './discovery';
+import { discoverWorkspaceForRender, renderDiscovery } from './discovery';
 import { loadWorkspaceExtensions } from './loader';
 import { createMemoryTools, MemoryDoc, renderMemory } from './memory';
 import { closePythonPool, createPythonTool } from './python';
@@ -109,8 +109,10 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     name: 'agent-core',
     sections: [
       // Re-rendered before every request, so edits/new skills survive compaction and new conversations.
-      section('soul', async () => (await discoverWorkspace(WORKSPACE_DIR)).soul.trim() || undefined),
-      section('available_tools_and_skills', async () => renderDiscovery(await discoverWorkspace(WORKSPACE_DIR))),
+      section('soul', async (input) => (await discoverWorkspaceForRender(input, WORKSPACE_DIR)).soul.trim() || undefined),
+      section('available_tools_and_skills', async (input) =>
+        renderDiscovery(await discoverWorkspaceForRender(input, WORKSPACE_DIR))
+      ),
       section('current_state', async (input, context) =>
         renderMemory(await input.read.snapshot(MemoryDoc, context))
       )

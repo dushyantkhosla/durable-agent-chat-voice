@@ -5,6 +5,22 @@ import { join } from 'node:path';
 export type DiscoveredSkill = { name: string; description: string; path: string };
 export type WorkspaceDiscovery = { soul: string; skills: DiscoveredSkill[]; scripts: string[] };
 
+const renderDiscoveries = new WeakMap<object, Promise<WorkspaceDiscovery>>();
+
+/**
+ * Share one discovery pass across all prompt sections rendered for a single
+ * model request. Sections receive the same `input` object per render; a new
+ * render has a new object, so later edits and new skills are seen next turn.
+ */
+export function discoverWorkspaceForRender(input: object, workspaceDir: string): Promise<WorkspaceDiscovery> {
+  let discovery = renderDiscoveries.get(input);
+  if (!discovery) {
+    discovery = discoverWorkspace(workspaceDir);
+    renderDiscoveries.set(input, discovery);
+  }
+  return discovery;
+}
+
 /**
  * Scanned before every model turn. Pi Durable does not auto-discover soul.md,
  * SKILL.md files, or scripts, so files created in one turn are visible in the next.
