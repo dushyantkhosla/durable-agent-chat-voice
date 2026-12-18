@@ -20,7 +20,7 @@ import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
 import { discoverWorkspaceForRender, renderDiscovery } from './discovery';
 import { loadWorkspaceExtensions } from './loader';
 import { memoizeRetryable } from './memoize';
-import { createMemoryTools, MemoryDoc, renderMemory } from './memory';
+import { closeHistoryDb, createMemoryTools, MemoryDoc, renderMemory } from './memory';
 import { applyPromptBudget } from './prompt-budget';
 import { closePythonPool, createPythonTool } from './python';
 
@@ -196,6 +196,11 @@ export function shutdownAndExit(code = 0): Promise<void> {
     // Abort in-flight codemode scripts (they resume after restart) and reap Monty workers.
     await sandbox?.close().catch((error) => console.error('[agent] error closing codemode sandbox:', error));
     await closePythonPool().catch((error) => console.error('[agent] error closing python pool:', error));
+    try {
+      closeHistoryDb();
+    } catch (error) {
+      console.error('[agent] error closing history database:', error);
+    }
     process.exit(code);
   })();
   return shutdownPromise;

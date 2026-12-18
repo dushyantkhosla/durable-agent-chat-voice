@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -15,10 +16,17 @@ from voice_gateway.stt import FakeSTTEngine
 from voice_gateway.tts import FakeTTSEngine
 
 
-def make_app(*, transcripts: list[str] | None = None, tool_delay: float = 0.0):
+TEST_AUTH_TOKEN = "test-token"
+# sha256("test-token:agent-blueprint-session"), matching the app's session cookie derivation.
+TEST_AUTH_COOKIE = "agent_session=a2a4aab93536d5a79de251d8b7ed20639f1325a084b3e46505e8acb2a455de73"
+AUTH_HEADERS = {"cookie": TEST_AUTH_COOKIE}
+
+
+def make_app(*, transcripts: list[str] | None = None, tool_delay: float = 0.0, auth_token: str = ""):
     settings = Settings(
         mock_agent=True,
         pi_durable_url="http://unused",
+        pi_durable_token=auth_token,
         slow_cue_enabled=False,
         vad_min_speech_ms=64,
         vad_min_silence_ms=96,
@@ -91,6 +99,72 @@ def test_index_page_is_served() -> None:
         assert "Voice Gateway" in page.text
         for asset in ("/static/app.js", "/static/styles.css", "/static/pcm-worklet.js"):
             assert client.get(asset).status_code == 200, asset
+
+
+def test_unauthenticated_websocket_connect_is_rejected() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with client.websocket_connect("/voice"):
+                pass
+        assert exc.value.code == 4401
+        conversations = client.get("/api/conversations", headers=AUTH_HEADERS).json()["conversations"]
+        assert conversations == []
+
+
+def test_conversation_routes_require_authentication() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        assert client.get("/api/conversations").status_code == 401
+        assert client.post("/api/conversations").status_code == 401
+        authed = client.get("/api/conversations", headers=AUTH_HEADERS)
+        assert authed.status_code == 200 and authed.json()["conversations"] == []
+        created = client.post("/api/conversations", headers=AUTH_HEADERS)
+        assert created.status_code == 201 and created.json()["id"] == 1
+        listed = client.get("/api/conversations", headers=AUTH_HEADERS).json()["conversations"]
+        assert len(listed) == 1 and listed[0]["id"] == 1
+
+
+def test_invalid_credentials_rejected_and_public_endpoints_stay_open() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        bad_headers = [
+            {"cookie": f"agent_session={TEST_AUTH_TOKEN}"},
+            {"cookie": "agent_session=" + "0" * 64},
+        ]
+        for headers in bad_headers:
+            assert client.get("/api/conversations", headers=headers).status_code == 401
+            assert client.post("/api/conversations", headers=headers).status_code == 401
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect("/voice", headers=headers):
+                    pass
+        # A valid session cookie still wins when other cookies share the header.
+        mixed_valid = {"cookie": f"other=1; {TEST_AUTH_COOKIE}"}
+        assert client.get("/api/conversations", headers=mixed_valid).status_code == 200
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/config").status_code == 200
+        assert client.get("/").status_code == 200
+
+
+def test_authenticated_websocket_accepts_voice_text_turn() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        with client.websocket_connect("/voice", headers=AUTH_HEADERS) as ws:
+            session = ws_receive_json(ws)
+            sync = ws_receive_json(ws)
+            assert session["type"] == "session" and session["conversation_id"] == 1
+            assert sync["type"] == "sync" and sync["messages"] == []
+            ws.send_text(json.dumps({"type": "text", "text": "Hello from the owner."}))
+            frames = collect_until(
+                ws,
+                lambda fs: any(
+                    f.get("type") == "transcript" and not f.get("active") and len(f.get("messages", [])) == 2
+                    for f in fs
+                ),
+            )
+            final = [f for f in frames if f.get("type") == "transcript"][-1]
+            assert final["messages"][0]["text"] == "Hello from the owner."
+            assert final["messages"][1]["role"] == "assistant"
 
 
 def test_websocket_voice_loop_round_trip() -> None:
