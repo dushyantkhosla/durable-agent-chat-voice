@@ -76,6 +76,15 @@ function getHistoryDb(dataDir: string): DatabaseSync {
   return db;
 }
 
+/** Close the history FTS database and clear single-flight state. Called from harness shutdown; safe to call repeatedly. */
+export function closeHistoryDb(): void {
+  const db = historyDb;
+  historyDb = undefined;
+  historyDbPath = undefined;
+  historyIndexState = undefined;
+  db?.close();
+}
+
 function contentText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';

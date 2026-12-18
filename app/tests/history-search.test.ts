@@ -9,6 +9,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import {
   HISTORY_INDEX_REUSE_MS,
+  closeHistoryDb,
   searchHistory
 } from '../src/lib/server/agent/memory.ts';
 
@@ -72,6 +73,7 @@ describe('searchHistory indexing', () => {
   });
 
   afterEach(() => {
+    closeHistoryDb();
     rmSync(dataDir, { recursive: true, force: true });
   });
 
@@ -153,5 +155,27 @@ describe('searchHistory indexing', () => {
     } finally {
       rmSync(otherDir, { recursive: true, force: true });
     }
+  });
+
+  it('closes the history database cleanly and reopens on the next search', async () => {
+    const store = new FakeHistoryStore();
+    store.append(1, 1, 'likes green tea');
+    const harness = store.harness();
+
+    const before = await searchHistory(harness, dataDir, { query: 'green' }, context);
+    assert.match(before, /\[green\]/);
+    assert.equal(store.scans, 1);
+
+    closeHistoryDb();
+    closeHistoryDb();
+
+    store.append(1, 2, 'also likes oolong');
+    const after = await searchHistory(harness, dataDir, { query: 'oolong' }, context);
+    assert.match(after, /\[oolong\]/);
+    assert.equal(store.scans, 2);
+
+    const stillThere = await searchHistory(harness, dataDir, { query: 'green' }, context);
+    assert.match(stillThere, /\[green\]/);
+    assert.equal(store.scans, 2);
   });
 });
