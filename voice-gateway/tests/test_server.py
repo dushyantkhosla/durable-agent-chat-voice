@@ -125,6 +125,27 @@ def test_conversation_routes_require_authentication() -> None:
         assert len(listed) == 1 and listed[0]["id"] == 1
 
 
+def test_invalid_credentials_rejected_and_public_endpoints_stay_open() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        bad_headers = [
+            {"cookie": f"agent_session={TEST_AUTH_TOKEN}"},
+            {"cookie": "agent_session=" + "0" * 64},
+        ]
+        for headers in bad_headers:
+            assert client.get("/api/conversations", headers=headers).status_code == 401
+            assert client.post("/api/conversations", headers=headers).status_code == 401
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect("/voice", headers=headers):
+                    pass
+        # A valid session cookie still wins when other cookies share the header.
+        mixed_valid = {"cookie": f"other=1; {TEST_AUTH_COOKIE}"}
+        assert client.get("/api/conversations", headers=mixed_valid).status_code == 200
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/config").status_code == 200
+        assert client.get("/").status_code == 200
+
+
 def test_authenticated_websocket_accepts_voice_text_turn() -> None:
     app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
     with TestClient(app) as client:
