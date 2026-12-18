@@ -2,6 +2,12 @@
  * No external imports: safe to unit-test with plain Node, no Harness needed. */
 
 export type MemoryItem = { id: string; text: string; updatedAt: number };
+export type MemoryState = { items: MemoryItem[] };
+
+export function renderMemory(state: Readonly<MemoryState> | undefined): string | undefined {
+  if (!state?.items.length) return undefined;
+  return state.items.map((item) => `- [${item.id}] ${item.text}`).join('\n');
+}
 
 export const MAX_MEMORY_ITEMS = 50;
 /** Hot-memory facts are one-liners; ~80 words is enough for a standing preference. */
