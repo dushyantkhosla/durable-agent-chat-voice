@@ -51,6 +51,20 @@ def _read_until(ws: Any, frame_types: set[str]) -> dict[str, Any]:
     raise AssertionError(f"none of {frame_types} received")
 
 
+def _next_json_frame(ws: Any) -> dict[str, Any]:
+    for _ in range(100):
+        data = ws.receive()
+        if data.get("text") is not None:
+            return json.loads(data["text"])
+    raise AssertionError("no JSON frame received")
+
+
+def _await_session_ready(ws: Any) -> None:
+    _read_until(ws, {"sync"})
+    initial_state = _next_json_frame(ws)
+    assert initial_state["type"] == "state"
+
+
 def test_session_cookie_name_matches_contract() -> None:
     assert gateway_server.SESSION_COOKIE == CONTRACT["session_cookie"]["name"]
 
@@ -76,26 +90,20 @@ def test_message_cap_matches_gateway_text_and_say_frames() -> None:
     at_cap = "a" * cap
     over_cap = "a" * (cap + 1)
     with TestClient(_app()) as client:
-        with client.websocket_connect("/voice") as ws:
-            _read_until(ws, {"sync"})
+        for kind in ("text", "say"):
+            with client.websocket_connect("/voice") as ws:
+                _await_session_ready(ws)
+                ws.send_text(json.dumps({"type": kind, "text": at_cap}))
+                accepted = _next_json_frame(ws)
+                assert accepted["type"] == "user_transcript"
+                assert accepted["text"] == at_cap
 
-            ws.send_text(json.dumps({"type": "text", "text": at_cap}))
-            accepted = _read_until(ws, {"user_transcript", "error"})
-            assert accepted["type"] == "user_transcript"
-            assert accepted["text"] == at_cap
-
-            ws.send_text(json.dumps({"type": "text", "text": over_cap}))
-            rejected = _read_until(ws, {"error"})
-            assert "too long" in rejected["message"].lower()
-
-            ws.send_text(json.dumps({"type": "say", "text": at_cap}))
-            accepted_say = _read_until(ws, {"user_transcript", "error"})
-            assert accepted_say["type"] == "user_transcript"
-            assert accepted_say["text"] == at_cap
-
-            ws.send_text(json.dumps({"type": "say", "text": over_cap}))
-            rejected_say = _read_until(ws, {"error"})
-            assert "too long" in rejected_say["message"].lower()
+            with client.websocket_connect("/voice") as ws:
+                _await_session_ready(ws)
+                ws.send_text(json.dumps({"type": kind, "text": over_cap}))
+                rejected = _next_json_frame(ws)
+                assert rejected["type"] == "error"
+                assert "too long" in rejected["message"].lower()
 
 
 def test_audio_constants_match_gateway_modules() -> None:
