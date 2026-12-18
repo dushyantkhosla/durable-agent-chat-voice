@@ -164,7 +164,8 @@ class Settings:
     def from_env(cls) -> "Settings":
         cache = os.getenv("MODEL_CACHE_DIR")
         static = os.getenv("VOICE_GATEWAY_STATIC_DIR")
-        token = os.getenv("PI_DURABLE_TOKEN") or os.getenv("PWA_AUTH_TOKEN") or ""
+        # PWA_AUTH_TOKEN is canonical; PI_DURABLE_TOKEN stays as a legacy alias.
+        token = os.getenv("PWA_AUTH_TOKEN") or os.getenv("PI_DURABLE_TOKEN") or ""
         return cls(
             host=os.getenv("VOICE_GATEWAY_HOST", "127.0.0.1"),
             port=_env_int("VOICE_GATEWAY_PORT", 8000),
