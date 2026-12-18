@@ -24,5 +24,33 @@
     "frame_samples": 512,
     "frame_bytes": 1024,
     "frame_duration_ms": 32
+  },
+  "wire_frames": {
+    "client_to_gateway": [
+      "listen_start",
+      "listen_stop",
+      "ping",
+      "playback_drained",
+      "say",
+      "text"
+    ],
+    "gateway_to_client": [
+      "assistant_delta",
+      "assistant_final",
+      "audio_end",
+      "audio_start",
+      "bridge",
+      "cue",
+      "error",
+      "greeting",
+      "pong",
+      "session",
+      "state",
+      "stop_audio",
+      "sync",
+      "transcript",
+      "user_transcript",
+      "vad"
+    ]
   }
 }

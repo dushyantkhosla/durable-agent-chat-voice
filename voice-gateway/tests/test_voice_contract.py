@@ -125,6 +125,36 @@ def test_health_and_config_advertise_contract_audio_values() -> None:
         assert health["sample_rates"] == expected_rates
 
 
+def test_gateway_wire_frame_types_match_contract() -> None:
+    wire = CONTRACT["wire_frames"]
+    source_root = Path(__file__).resolve().parents[1] / "src" / "voice_gateway"
+    session_source = (source_root / "session.py").read_text()
+    control_source = session_source.split("async def _on_control", 1)[1].split(
+        "async def _start_listening", 1
+    )[0]
+    inbound = set(re.findall(r'kind == "([^"]+)"', control_source))
+    assert inbound == set(wire["client_to_gateway"])
+
+    outbound: set[str] = set()
+    for filename in ("session.py", "server.py"):
+        source = (source_root / filename).read_text()
+        outbound.update(
+            value
+            for value in re.findall(r'"type":\s*"([^"]+)"', source)
+            if not value.startswith("_")
+        )
+    assert outbound == set(wire["gateway_to_client"])
+
+
+def test_standalone_ui_wire_types_match_contract() -> None:
+    wire = CONTRACT["wire_frames"]
+    source = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text()
+    sent = set(re.findall(r'type:\s*"([^"]+)"', source))
+    handled = set(re.findall(r'case\s+"([^"]+)":', source))
+    assert sent and sent <= set(wire["client_to_gateway"])
+    assert handled and handled <= set(wire["gateway_to_client"])
+
+
 def test_standalone_ui_audio_literals_match_contract() -> None:
     audio = CONTRACT["audio"]
     input_rate = audio["input_sample_rate"]

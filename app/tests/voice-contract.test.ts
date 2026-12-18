@@ -23,6 +23,10 @@ type VoiceContract = {
     frame_bytes: number;
     frame_duration_ms: number;
   };
+  wire_frames: {
+    client_to_gateway: string[];
+    gateway_to_client: string[];
+  };
 };
 
 const contract = JSON.parse(
@@ -108,5 +112,37 @@ describe('voice contract: browser audio constants', () => {
       Number(match[1])
     );
     assert.deepEqual(frameBuffers, [frameSamples]);
+  });
+});
+
+describe('voice contract: browser wire frames', () => {
+  it('sends only contract client-to-gateway frame types', () => {
+    const source = readFileSync(
+      new URL('../src/lib/voice/voice-session.svelte.ts', import.meta.url),
+      'utf8'
+    );
+    const sent = new Set(
+      [...source.matchAll(/sendJson\(\{\s*type:\s*'([^']+)'/g)].map((match) => match[1]!)
+    );
+    assert.ok(sent.size > 0);
+    const allowed = new Set(contract.wire_frames.client_to_gateway);
+    for (const type of sent) {
+      assert.ok(allowed.has(type), `browser sends unknown frame type: ${type}`);
+    }
+  });
+
+  it('handles only contract gateway-to-client frame types', () => {
+    const source = readFileSync(
+      new URL('../src/lib/voice/voice-session.svelte.ts', import.meta.url),
+      'utf8'
+    );
+    const handled = new Set(
+      [...source.matchAll(/case\s+'([^']+)':/g)].map((match) => match[1]!)
+    );
+    assert.ok(handled.size > 0);
+    const allowed = new Set(contract.wire_frames.gateway_to_client);
+    for (const type of handled) {
+      assert.ok(allowed.has(type), `browser handles unknown frame type: ${type}`);
+    }
   });
 });
