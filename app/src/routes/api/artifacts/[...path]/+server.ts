@@ -8,7 +8,7 @@ import {
   artifactResponseHeaders,
   exceedsArtifactSizeCap,
   resolveRealArtifactPath
-} from '../../../../lib/server/artifacts.ts';
+} from '$lib/server/artifacts';
 
 export const GET: RequestHandler = async ({ params, url }) => {
   let target: string | undefined;

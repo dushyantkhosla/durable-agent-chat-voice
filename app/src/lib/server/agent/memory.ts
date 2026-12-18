@@ -17,10 +17,12 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 
 /* Tier 3: hot current-state Document (standing preferences / current state). */
 
+// Keep the .ts extension so node --experimental-strip-types (node:test) can
+// resolve this relative import; SvelteKit/Vite and tsc allow it too.
 import type { MemoryItem } from './memory-list.ts';
 import { upsertMemoryItem } from './memory-list.ts';
 
-export type { MemoryItem } from './memory-list';
+export type { MemoryItem } from './memory-list.ts';
 export type MemoryState = { items: MemoryItem[] };
 
 /** Lean session-scoped Pi Durable Document; raw history remains the source of truth. */

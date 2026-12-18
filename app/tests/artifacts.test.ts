@@ -4,6 +4,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -23,6 +24,16 @@ before(async () => {
   await mkdir(artifactsDir, { recursive: true });
   process.env.WORKSPACE_DIR = workspaceDir;
   artifacts = await import('../src/lib/server/artifacts.ts');
+  // Mirror SvelteKit's `$lib` alias so the real route module loads under plain Node.
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.startsWith('$lib/')) {
+        const target = join(import.meta.dirname, '../src/lib', `${specifier.slice('$lib/'.length)}.ts`);
+        return nextResolve(pathToFileURL(target).href, context);
+      }
+      return nextResolve(specifier, context);
+    }
+  });
   const routeUrl = pathToFileURL(
     join(import.meta.dirname, '../src/routes/api/artifacts/[...path]/+server.ts')
   ).href;
