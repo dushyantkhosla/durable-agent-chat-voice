@@ -2,6 +2,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type {
   Conversation,
   ConversationId,
+  ConversationRecord,
+  Cursor,
   EntryId
 } from '@earendil-works/pi-durable';
 import type { AgentRuntime } from './agent/harness';
@@ -34,13 +36,26 @@ export async function getConversation(runtime: AgentRuntime, rawId: string): Pro
   return runtime.harness.conversation(id as ConversationId, BACKGROUND_CONTEXT);
 }
 
+const SCAN_PAGE_SIZE = 200;
+
+async function allConversationRecords(runtime: AgentRuntime): Promise<ConversationRecord[]> {
+  const records: ConversationRecord[] = [];
+  let cursor: Cursor | undefined;
+  for (;;) {
+    const page = await runtime.harness.commit(
+      (tx) => tx.scanConversations({ order: 'descending' }, SCAN_PAGE_SIZE, cursor),
+      BACKGROUND_CONTEXT
+    );
+    records.push(...page.items);
+    if (!page.next) break;
+    cursor = page.next;
+  }
+  return records;
+}
+
 export async function listConversations(runtime: AgentRuntime): Promise<ConversationSummary[]> {
-  const page = await runtime.harness.commit(
-    (tx) => tx.scanConversations({ order: 'descending' }, 200, undefined),
-    BACKGROUND_CONTEXT
-  );
   const summaries: ConversationSummary[] = [];
-  for (const record of page.items) {
+  for (const record of await allConversationRecords(runtime)) {
     const conversation = await runtime.harness.conversation(record.id, BACKGROUND_CONTEXT);
     if (!conversation) continue;
     const [firstPage, lastPage] = await Promise.all([
