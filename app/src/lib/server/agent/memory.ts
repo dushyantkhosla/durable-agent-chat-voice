@@ -19,11 +19,11 @@ import { num, obj, opt, str } from '@earendil-works/pi-schema';
 
 // Keep the .ts extension so node --experimental-strip-types (node:test) can
 // resolve this relative import; SvelteKit/Vite and tsc allow it too.
-import type { MemoryItem } from './memory-list.ts';
+import type { MemoryState } from './memory-list.ts';
 import { upsertMemoryItem } from './memory-list.ts';
 
-export type { MemoryItem } from './memory-list.ts';
-export type MemoryState = { items: MemoryItem[] };
+export type { MemoryItem, MemoryState } from './memory-list.ts';
+export { renderMemory } from './memory-list.ts';
 
 /** Lean session-scoped Pi Durable Document; raw history remains the source of truth. */
 export const MemoryDoc = defineDoc<MemoryState>({
@@ -33,11 +33,6 @@ export const MemoryDoc = defineDoc<MemoryState>({
   initial: () => ({ items: [] }),
   checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 50
 });
-
-export function renderMemory(state: Readonly<MemoryState> | undefined): string | undefined {
-  if (!state?.items.length) return undefined;
-  return state.items.map((item) => `- [${item.id}] ${item.text}`).join('\n');
-}
 
 /* Tier 2: SQLite FTS5 index over the immutable Tier 1 entries() log. */
 
