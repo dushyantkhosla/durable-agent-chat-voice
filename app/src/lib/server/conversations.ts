@@ -58,14 +58,13 @@ export async function listConversations(runtime: AgentRuntime): Promise<Conversa
   for (const record of await allConversationRecords(runtime)) {
     const conversation = await runtime.harness.conversation(record.id, BACKGROUND_CONTEXT);
     if (!conversation) continue;
-    const [firstPage, lastPage] = await Promise.all([
-      conversation.entries({ order: 'ascending' }, 100, undefined, BACKGROUND_CONTEXT),
+    const [title, lastPage] = await Promise.all([
+      findTitle(conversation),
       conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)
     ]);
-    const summariesTitle = deriveTitle(firstPage.items);
     summaries.push({
       id: record.id,
-      title: summariesTitle,
+      title,
       updatedAt: lastPage.items[0]?.model?.[0]?.timestamp ?? 0,
       parentId: record.parent?.conversationId
     });
@@ -73,14 +72,33 @@ export async function listConversations(runtime: AgentRuntime): Promise<Conversa
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
 }
 
-function deriveTitle(entries: ReadonlyArray<{ model?: readonly ChatMessage[] }>): string {
+const TITLE_PAGE_SIZE = 10;
+
+async function findTitle(conversation: Conversation): Promise<string> {
+  let cursor: Cursor | undefined;
+  for (;;) {
+    const page = await conversation.entries(
+      { order: 'ascending' },
+      TITLE_PAGE_SIZE,
+      cursor,
+      BACKGROUND_CONTEXT
+    );
+    const title = deriveTitle(page.items);
+    if (title !== undefined) return title;
+    if (!page.next) break;
+    cursor = page.next;
+  }
+  return 'New conversation';
+}
+
+function deriveTitle(entries: ReadonlyArray<{ model?: readonly ChatMessage[] }>): string | undefined {
   for (const entry of entries) {
     const message = entry.model?.[0];
     if (message?.role !== 'user') continue;
     const text = messageText(message).replace(/\s+/g, ' ').trim();
     if (text) return text.length > 80 ? `${text.slice(0, 77)}…` : text;
   }
-  return 'New conversation';
+  return undefined;
 }
 
 export async function forkAgentConversation(
