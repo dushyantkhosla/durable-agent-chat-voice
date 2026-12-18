@@ -66,6 +66,21 @@ class TranscriptReady:
 
 
 @dataclass(frozen=True)
+class VoiceSubmitAdmitted:
+    token: int
+
+
+@dataclass(frozen=True)
+class VoiceSubmitFailed:
+    token: int
+
+
+@dataclass(frozen=True)
+class VoiceSubmitCancelled:
+    token: int
+
+
+@dataclass(frozen=True)
 class SpeechOnset:
     output_active: bool
 
@@ -109,6 +124,9 @@ Event = Union[
     TextDelta,
     RunEnded,
     TranscriptReady,
+    VoiceSubmitAdmitted,
+    VoiceSubmitFailed,
+    VoiceSubmitCancelled,
     SpeechOnset,
     GreetingRequested,
     OutputFinished,
@@ -266,6 +284,30 @@ class SpeechOwnershipController:
                 steer=steer,
             )
             return ["submit_steer"] if steer else ["submit_normal"]
+
+        if isinstance(event, VoiceSubmitAdmitted):
+            pending = self.pending_voice
+            if (
+                pending is not None
+                and pending.token == event.token
+                and pending.steer
+                and self.owned_run_key is None
+            ):
+                self.steer_claim = SteerClaim(
+                    token=pending.token,
+                    target_run_key=pending.target_run_key,
+                )
+            return []
+
+        if isinstance(event, VoiceSubmitFailed):
+            if self.pending_voice is not None and self.pending_voice.token == event.token:
+                self.pending_voice = None
+            self.steer_claim = None
+            return []
+
+        if isinstance(event, VoiceSubmitCancelled):
+            self.pending_voice = None
+            return []
 
         if isinstance(event, SpeechOnset):
             if (

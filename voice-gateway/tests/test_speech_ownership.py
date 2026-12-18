@@ -22,6 +22,9 @@ from voice_gateway.speech_ownership import (
     TextDelta,
     TextRequested,
     TranscriptReady,
+    VoiceSubmitAdmitted,
+    VoiceSubmitCancelled,
+    VoiceSubmitFailed,
 )
 
 
@@ -256,3 +259,95 @@ def test_say_and_text_prompts_apply_their_distinct_flush_and_abort_rules() -> No
     ]
     assert text_clears_pending.pending_voice is None
     assert text_clears_pending.steer_claim is None
+
+
+def test_steer_admission_claims_only_the_post_steer_generation_on_same_run() -> None:
+    controller = SpeechOwnershipController("steer")
+    _start_owned(controller, now=10.0)
+    assert controller.handle(TextDelta(run_key="run-1", generation="gen-1"), now=10.5) == ["speak"]
+
+    assert controller.handle(SpeechOnset(output_active=True), now=11.0) == ["stop_audio"]
+    assert controller.owned_run_key is None
+    assert controller.remote_active is True
+    assert controller.handle(TranscriptReady(token=2), now=12.0) == ["submit_steer"]
+    assert controller.pending_voice is not None
+    assert controller.pending_voice.token == 2
+    assert controller.steer_claim is None
+    assert controller.handle(VoiceSubmitAdmitted(token=2), now=12.1) == []
+    assert controller.steer_claim is not None
+    assert controller.steer_claim.target_run_key == "run-1"
+
+    assert controller.handle(TextDelta(run_key="run-1", generation="gen-1"), now=12.2) == []
+    assert controller.handle(GenerationStarted(run_key="run-1", generation="gen-2"), now=13.0) == [
+        "claim_turn"
+    ]
+    assert controller.owned_run_key == "run-1"
+    assert controller.speakable_generation == "gen-2"
+    assert controller.pending_voice is None
+    assert controller.steer_claim is None
+    assert controller.handle(TextDelta(run_key="run-1", generation="gen-2"), now=13.1) == ["speak"]
+    assert controller.handle(RunEnded(run_key="run-1"), now=14.0) == ["flush_speech", "remote_idle"]
+    assert controller.owned_run_key is None
+
+
+def test_steer_claim_clears_when_target_run_ends_without_a_new_generation() -> None:
+    controller = SpeechOwnershipController("steer")
+    _start_owned(controller, now=10.0)
+    assert controller.handle(SpeechOnset(output_active=False), now=11.0) == ["reset_chunker"]
+    assert controller.handle(TranscriptReady(token=2), now=12.0) == ["submit_steer"]
+    assert controller.handle(VoiceSubmitAdmitted(token=2), now=12.1) == []
+    assert controller.steer_claim is not None
+
+    assert controller.handle(RunEnded(run_key="run-1"), now=13.0) == ["remote_idle"]
+    assert controller.steer_claim is None
+    assert controller.owned_run_key is None
+    assert controller.handle(TranscriptReady(token=3), now=14.0) == ["submit_normal"]
+
+
+def test_voice_submit_failure_and_cancellation_clear_pending_state() -> None:
+    failed = SpeechOwnershipController("steer")
+    _start_owned(failed, now=10.0)
+    assert failed.handle(SpeechOnset(output_active=False), now=11.0) == ["reset_chunker"]
+    assert failed.handle(TranscriptReady(token=2), now=12.0) == ["submit_steer"]
+    assert failed.pending_voice is not None
+    assert failed.handle(VoiceSubmitFailed(token=2), now=12.1) == []
+    assert failed.pending_voice is None
+    assert failed.steer_claim is None
+
+    cancelled = SpeechOwnershipController("steer")
+    _start_owned(cancelled, now=10.0)
+    assert cancelled.handle(SpeechOnset(output_active=False), now=11.0) == ["reset_chunker"]
+    assert cancelled.handle(TranscriptReady(token=2), now=12.0) == ["submit_steer"]
+    assert cancelled.pending_voice is not None
+    assert cancelled.handle(VoiceSubmitCancelled(token=2), now=12.1) == []
+    assert cancelled.pending_voice is None
+    assert cancelled.steer_claim is None
+
+
+def test_resumed_run_never_claims_and_detaches_foreign_ownership() -> None:
+    controller = SpeechOwnershipController()
+    _start_owned(controller, now=10.0)
+    assert controller.handle(RunStarted(run_key="run-1", resumed=True), now=11.0) == []
+    assert controller.owned_run_key == "run-1"
+    assert controller.continuation_run_key is None
+
+    assert controller.handle(RunStarted(run_key="run-2", resumed=True), now=12.0) == [
+        "reset_chunker"
+    ]
+    assert controller.owned_run_key is None
+    assert controller.speakable_generation is None
+    assert controller.remote_run_key == "run-2"
+    assert controller.remote_active is True
+
+
+def test_non_continuation_run_is_not_claimed_after_owned_run_ends() -> None:
+    controller = SpeechOwnershipController()
+    _start_owned(controller, now=10.0)
+    assert controller.handle(RunEnded(run_key="run-1"), now=11.0) == ["flush_speech", "remote_idle"]
+    assert controller.continuation_run_key == "run-1"
+
+    assert controller.handle(RunStarted(run_key="run-2", continuation=False), now=12.0) == []
+    assert controller.continuation_run_key is None
+    assert controller.owned_run_key is None
+    assert controller.handle(GenerationStarted(run_key="run-2", generation="gen-2"), now=12.5) == []
+    assert controller.handle(TextDelta(run_key="run-2", generation="gen-2"), now=13.0) == []
