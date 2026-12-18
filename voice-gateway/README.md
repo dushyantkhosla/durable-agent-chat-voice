@@ -306,8 +306,11 @@ Use settings/env overrides for other voices/languages; the adapters are delibera
   first use needs outbound network access and can take a while (Parakeet ONNX plus Kokoro is roughly 2–3 GB;
   MLX weights are cached under the Hugging Face cache plus `MODEL_CACHE_DIR`).
 - Compose stores models in the named volume `voice_gateway_models` at `/models`.
-- Silero and Kokoro ONNX files are downloaded atomically with the checksum verified for Silero. Hugging Face
-  downloads use its own cache. Set `HF_TOKEN` if you hit anonymous rate limits.
+- Silero VAD and Kokoro ONNX model/voices files are downloaded atomically with pinned SHA-256 checksums;
+  a tampered cached file is re-downloaded, and a mismatched download fails instead of loading. Hugging Face
+  models are pinned to immutable commit revisions (only for the default model repos; custom
+  `STT_MODEL`/`TTS_MODEL` overrides are left untouched) and use Hugging Face's own cache. Set `HF_TOKEN` if
+  you hit anonymous rate limits.
 - STT and TTS each serialize inference through a per-engine lock. Cancellation stops further sentences and
   drops in-flight results, but cannot preempt an ONNX/MLX call already executing; a new turn may wait for
   that call to return. MLX and ONNX engines are single-process, which is appropriate for a personal agent.
@@ -328,6 +331,8 @@ All settings are environment variables; `.env.example` is the complete annotated
 | `STT_ENGINE`, `TTS_ENGINE` | `auto` | `auto`, `mlx`, `onnx`, or `fake`. `auto` picks MLX on Apple Silicon macOS and ONNX elsewhere. |
 | `VAD_ENGINE` | `auto` | `auto`/`onnx` (Silero) or `fake` (energy VAD for development). |
 | `STT_MODEL`, `TTS_MODEL` | engine defaults | Override the model repository/name. |
+| `TTS_ONNX_MODEL_SHA256`, `TTS_ONNX_VOICES_SHA256` | pinned upstream release checksums | Override the SHA-256 pins for the Kokoro ONNX model and voices files. |
+| `STT_REVISION`, `STT_MLX_REVISION`, `TTS_MLX_REVISION` | pinned Hugging Face commits | Override the immutable revisions used for the default ONNX Parakeet, MLX Parakeet, and MLX Kokoro repos. |
 | `TTS_VOICE`, `TTS_LANG_CODE`, `TTS_ONNX_LANG`, `TTS_SPEED` | `af_heart`, `a`, `en-us`, `1.0` | Kokoro voice/language/speed. |
 | `MODEL_CACHE_DIR` | `~/.cache/voice-gateway`; Compose `/models` | Model cache. |
 | `BARGE_IN_MODE` | `interrupt` | `interrupt` or `steer` (see above). |

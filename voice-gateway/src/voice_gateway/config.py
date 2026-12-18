@@ -69,6 +69,11 @@ class Settings:
     model_cache_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "voice-gateway")
     stt_model: str | None = None
     tts_model: str | None = None
+    # Immutable Hugging Face commit revisions for the default model repos.
+    # Overrides to STT_MODEL/TTS_MODEL (local paths or other repos) are left alone.
+    stt_revision: str = "12905fe4f1766394867ef901b8ef4673a1f4fe2b"
+    stt_mlx_revision: str = "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15"
+    tts_mlx_revision: str = "a71e4d38b236d968966a2002c4c895dbd12b1c3c"
     tts_voice: str = "af_heart"
     tts_lang_code: str = "a"
     tts_onnx_lang: str = "en-us"
@@ -79,6 +84,8 @@ class Settings:
     tts_onnx_voices_url: str = (
         "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin"
     )
+    tts_onnx_model_sha256: str = "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a"
+    tts_onnx_voices_sha256: str = "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
     silero_vad_url: str = (
         "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
     )
@@ -178,12 +185,17 @@ class Settings:
             model_cache_dir=Path(cache).expanduser() if cache else Path.home() / ".cache" / "voice-gateway",
             stt_model=os.getenv("STT_MODEL") or None,
             tts_model=os.getenv("TTS_MODEL") or None,
+            stt_revision=os.getenv("STT_REVISION", cls.stt_revision),
+            stt_mlx_revision=os.getenv("STT_MLX_REVISION", cls.stt_mlx_revision),
+            tts_mlx_revision=os.getenv("TTS_MLX_REVISION", cls.tts_mlx_revision),
             tts_voice=os.getenv("TTS_VOICE", "af_heart"),
             tts_lang_code=os.getenv("TTS_LANG_CODE", "a"),
             tts_onnx_lang=os.getenv("TTS_ONNX_LANG", "en-us"),
             tts_speed=_env_float("TTS_SPEED", 1.0),
             tts_onnx_model_url=os.getenv("TTS_ONNX_MODEL_URL", cls.tts_onnx_model_url),
             tts_onnx_voices_url=os.getenv("TTS_ONNX_VOICES_URL", cls.tts_onnx_voices_url),
+            tts_onnx_model_sha256=os.getenv("TTS_ONNX_MODEL_SHA256", cls.tts_onnx_model_sha256),
+            tts_onnx_voices_sha256=os.getenv("TTS_ONNX_VOICES_SHA256", cls.tts_onnx_voices_sha256),
             silero_vad_url=os.getenv("SILERO_VAD_URL", cls.silero_vad_url),
             silero_vad_sha256=os.getenv("SILERO_VAD_SHA256", cls.silero_vad_sha256),
             input_sample_rate=_env_int("INPUT_SAMPLE_RATE", 16000),
