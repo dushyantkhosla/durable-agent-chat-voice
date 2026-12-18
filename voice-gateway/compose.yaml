@@ -23,6 +23,9 @@ services:
       PI_DURABLE_URL: ${PI_DURABLE_URL:-http://agent-blueprint:3000}
       # Set to /run/pi-durable/pi.sock with the `socket` profile to use UDS.
       PI_DURABLE_SOCKET: ${PI_DURABLE_SOCKET:-}
+      # Canonical session token: the same PWA_AUTH_TOKEN the PWA uses.
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}
+      # Legacy alias for existing deployments; canonical wins if both differ.
       PI_DURABLE_TOKEN: ${PI_DURABLE_TOKEN:-}
       MOCK_AGENT: ${MOCK_AGENT:-false}
       MOCK_TOOL_DELAY: ${MOCK_TOOL_DELAY:-2.2}

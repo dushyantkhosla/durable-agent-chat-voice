@@ -154,6 +154,12 @@ def test_gateway_wire_frame_types_match_contract() -> None:
     assert outbound == set(wire["gateway_to_client"])
 
 
+def test_compose_passes_canonical_token_and_legacy_alias_to_gateway() -> None:
+    compose = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text()
+    assert "PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}" in compose
+    assert "PI_DURABLE_TOKEN: ${PI_DURABLE_TOKEN:-}" in compose
+
+
 def test_standalone_ui_wire_types_match_contract() -> None:
     wire = CONTRACT["wire_frames"]
     source = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text()
