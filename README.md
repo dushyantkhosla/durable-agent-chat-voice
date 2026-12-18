@@ -257,9 +257,12 @@ policy so interrupted effects are not blindly repeated.
 ## PWA and API surface
 
 - **Installable PWA:** `manifest.json`, service worker (`/sw.js`), 192/512 icons, standalone display.
-- **Auth:** `PWA_AUTH_TOKEN` validated in `hooks.server.ts`. `POST /api/auth/login` sets an httpOnly,
+- **Auth:** `PWA_AUTH_TOKEN` validated in `hooks.server.ts`. Production startup refuses an unset,
+  empty, or default (`dev-token-change-me`) token. `POST /api/auth/login` sets an httpOnly,
   sameSite=lax cookie containing a SHA-256-derived session value (never the raw token). API clients
   may instead send `Authorization: Bearer <PWA_AUTH_TOKEN>`. `/api/health` is public for healthchecks.
+- **Network exposure:** Compose publishes the web port on loopback (`127.0.0.1`) by default. Set
+  `HOST_BIND=0.0.0.0` only when deliberately exposing the service with a real token and TLS.
 - **UI:** `/` landing page choosing Chat or Voice; `/chat` streams assistant text and reasoning, tool-call
   status/output, markdown + code rendering, conversation sidebar with new/switch/fork, compaction and
   hot-memory status, queue-mode selector, stop button, and an Artifacts drawer with open/download;
