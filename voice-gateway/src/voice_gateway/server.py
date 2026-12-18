@@ -29,6 +29,8 @@ from .tts import TTSEngine, create_tts_engine
 
 log = logging.getLogger("voice_gateway")
 
+# Lockstep pair with app/src/lib/server/auth.ts: both use the `agent_session`
+# cookie name and hash the token with the `:agent-blueprint-session` suffix.
 SESSION_COOKIE = "agent_session"
 _SESSION_COOKIE_SUFFIX = "agent-blueprint-session"
 
