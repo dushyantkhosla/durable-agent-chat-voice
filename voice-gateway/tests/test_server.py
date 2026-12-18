@@ -112,6 +112,19 @@ def test_unauthenticated_websocket_connect_is_rejected() -> None:
         assert conversations == []
 
 
+def test_conversation_routes_require_authentication() -> None:
+    app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
+    with TestClient(app) as client:
+        assert client.get("/api/conversations").status_code == 401
+        assert client.post("/api/conversations").status_code == 401
+        authed = client.get("/api/conversations", headers=AUTH_HEADERS)
+        assert authed.status_code == 200 and authed.json()["conversations"] == []
+        created = client.post("/api/conversations", headers=AUTH_HEADERS)
+        assert created.status_code == 201 and created.json()["id"] == 1
+        listed = client.get("/api/conversations", headers=AUTH_HEADERS).json()["conversations"]
+        assert len(listed) == 1 and listed[0]["id"] == 1
+
+
 def test_authenticated_websocket_accepts_voice_text_turn() -> None:
     app, _ = make_app(auth_token=TEST_AUTH_TOKEN)
     with TestClient(app) as client:

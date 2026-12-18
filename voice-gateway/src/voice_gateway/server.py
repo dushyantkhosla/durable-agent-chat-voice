@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -212,8 +212,16 @@ def create_app(
             "input_frame_ms": 32,
         }
 
+    def require_auth(request: Request) -> JSONResponse | None:
+        if is_authenticated(settings, request.headers.get("cookie")):
+            return None
+        return JSONResponse({"error": "Authentication required"}, status_code=401)
+
     @app.get("/api/conversations")
-    async def list_conversations():
+    async def list_conversations(request: Request):
+        unauthorized = require_auth(request)
+        if unauthorized is not None:
+            return unauthorized
         try:
             conversations = await bridge.list_conversations()
         except PiDurableError as exc:
@@ -221,7 +229,10 @@ def create_app(
         return {"conversations": [c.as_dict() for c in conversations]}
 
     @app.post("/api/conversations", status_code=201)
-    async def create_conversation():
+    async def create_conversation(request: Request):
+        unauthorized = require_auth(request)
+        if unauthorized is not None:
+            return unauthorized
         try:
             conversation = await bridge.create_conversation()
         except PiDurableError as exc:
