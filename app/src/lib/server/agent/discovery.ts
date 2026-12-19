@@ -1,32 +1,12 @@
 import { constants } from 'node:fs';
 import { access, open, readFile, readdir, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { PromptRenderKey } from './prompt-budget';
 
 export type DiscoveredSkill = { name: string; description: string; path: string };
 export type WorkspaceDiscovery = { soul: string; skills: DiscoveredSkill[]; scripts: string[] };
 
 /** Only frontmatter and the fallback first line are parsed; body stays progressive disclosure. */
 const SKILL_HEAD_BYTES = 16 * 1024;
-
-const renderDiscoveries = new WeakMap<PromptRenderKey, Promise<WorkspaceDiscovery>>();
-
-/**
- * Share one discovery pass across all prompt sections rendered for a single
- * model request. Sections receive the same `input` object per render; a new
- * render has a new object, so later edits and new skills are seen next turn.
- */
-export function discoverWorkspaceForRender(
-  input: PromptRenderKey,
-  workspaceDir: string
-): Promise<WorkspaceDiscovery> {
-  let discovery = renderDiscoveries.get(input);
-  if (!discovery) {
-    discovery = discoverWorkspace(workspaceDir);
-    renderDiscoveries.set(input, discovery);
-  }
-  return discovery;
-}
 
 /**
  * Scanned before every model turn. Pi Durable does not auto-discover soul.md,

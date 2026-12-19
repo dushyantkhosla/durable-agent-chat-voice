@@ -150,6 +150,7 @@ Then open http://localhost:5173. For a production-style check: `npm run check &&
     │   ├── python.ts               # `python` tool: Monty (Rust) Python sandbox, /workspace mount
     │   ├── python-format.ts        # Pure Monty result/error formatting helpers (unit-tested)
     │   ├── discovery.ts            # Per-turn scan of soul.md, skills/*/SKILL.md, bin/
+    │   ├── prompt-assembly.ts      # Per-render section adapters: one discovery scan and shared prompt budget
     │   ├── memory.ts               # Three-tier memory + remember/forget/search_history
     │   └── loader.ts               # Loads workspace/extensions/*.ts with jiti
     ├── src/routes/                 # Landing (/), Chat (/chat), Voice (/voice), login, API + SSE endpoints
@@ -343,7 +344,7 @@ the `/voice` page from `agent:3000`, and proxies `/voice` WebSocket upgrades ove
 `voice-gateway:8000`; neither backend publishes a host port. Start the backend after the root stack:
 
 ```bash
-cd voice-gateway && cp .env.example .env   # set PI_DURABLE_TOKEN, then:
+cd voice-gateway && cp .env.example .env   # set PWA_AUTH_TOKEN, then:
 docker compose up -d --build
 ```
 

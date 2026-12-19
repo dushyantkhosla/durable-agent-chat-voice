@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from voice_gateway.config import Settings
 
 
@@ -42,6 +44,36 @@ def test_stt_and_mlx_revisions_can_be_overridden_from_env(monkeypatch) -> None:
     assert settings.tts_mlx_revision == "e" * 40
 
 
+def test_token_is_read_from_canonical_pwa_auth_token(monkeypatch) -> None:
+    monkeypatch.setenv("PWA_AUTH_TOKEN", "canonical-token")
+    monkeypatch.delenv("PI_DURABLE_TOKEN", raising=False)
+    assert Settings.from_env().pi_durable_token == "canonical-token"
+
+
+def test_token_keeps_legacy_pi_durable_token_as_fallback_alias(monkeypatch) -> None:
+    monkeypatch.delenv("PWA_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("PI_DURABLE_TOKEN", "legacy-token")
+    assert Settings.from_env().pi_durable_token == "legacy-token"
+
+
+def test_canonical_token_wins_when_both_variables_differ(monkeypatch) -> None:
+    monkeypatch.setenv("PWA_AUTH_TOKEN", "canonical-token")
+    monkeypatch.setenv("PI_DURABLE_TOKEN", "legacy-token")
+    assert Settings.from_env().pi_durable_token == "canonical-token"
+
+
+def test_empty_canonical_token_falls_back_to_legacy_alias(monkeypatch) -> None:
+    monkeypatch.setenv("PWA_AUTH_TOKEN", "")
+    monkeypatch.setenv("PI_DURABLE_TOKEN", "legacy-token")
+    assert Settings.from_env().pi_durable_token == "legacy-token"
+
+
+def test_token_is_empty_when_neither_variable_is_set(monkeypatch) -> None:
+    monkeypatch.delenv("PWA_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("PI_DURABLE_TOKEN", raising=False)
+    assert Settings.from_env().pi_durable_token == ""
+
+
 def test_invalid_int_env_logs_warning_naming_variable(monkeypatch, caplog):
     monkeypatch.setenv("VOICE_GATEWAY_PORT", "not-a-port")
     with caplog.at_level(logging.WARNING, logger="voice_gateway.config"):
@@ -66,6 +98,25 @@ def test_invalid_float_env_logs_warning_naming_variable(monkeypatch, caplog):
         and "0.5" in record.getMessage()
         for record in caplog.records
     )
+
+
+def test_rate_settings_are_not_configurable(monkeypatch) -> None:
+    monkeypatch.setenv("INPUT_SAMPLE_RATE", "8000")
+    monkeypatch.setenv("OUTPUT_SAMPLE_RATE", "48000")
+    settings = Settings.from_env()
+    assert not hasattr(settings, "input_sample_rate")
+    assert not hasattr(settings, "output_sample_rate")
+    with pytest.raises(TypeError):
+        Settings(input_sample_rate=16000)
+    with pytest.raises(TypeError):
+        Settings(output_sample_rate=24000)
+
+
+def test_out_of_range_sample_rate_env_is_ignored(monkeypatch) -> None:
+    monkeypatch.setenv("INPUT_SAMPLE_RATE", "1")
+    monkeypatch.setenv("OUTPUT_SAMPLE_RATE", "not-a-number")
+    settings = Settings.from_env()
+    assert settings.port == 8000
 
 
 def test_valid_numeric_env_values_behave_as_before(monkeypatch, caplog):

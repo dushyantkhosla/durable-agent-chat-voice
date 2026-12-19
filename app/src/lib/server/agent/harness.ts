@@ -2,12 +2,14 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import type { Context } from '@earendil-works/chord/context';
 import {
   createRegistry,
   defineExtension,
   defineTool,
   Harness,
   section,
+  type PromptInput,
   type Registry
 } from '@earendil-works/pi-durable';
 import { CodemodeSandbox } from '@earendil-works/pi-codemode';
@@ -17,11 +19,10 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { CodingTools, createReadTool } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
 import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
-import { discoverWorkspaceForRender, renderDiscovery } from './discovery';
 import { loadWorkspaceExtensions } from './loader';
 import { memoizeRetryable } from './memoize';
-import { closeHistoryDb, createMemoryTools, MemoryDoc, renderMemory } from './memory';
-import { applyPromptBudget } from './prompt-budget';
+import { closeHistoryDb, createMemoryTools, MemoryDoc } from './memory';
+import { createPromptAssembly } from './prompt-assembly';
 import { closePythonPool, createPythonTool } from './python';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
@@ -106,24 +107,17 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     }
   });
 
+  // Re-rendered before every request, so edits/new skills survive compaction and new conversations.
+  // Prompt assembly owns the single discovery scan and shared budget per render.
+  const promptAssembly = createPromptAssembly({
+    workspaceDir: WORKSPACE_DIR,
+    readMemorySnapshot: (input: PromptInput, context: Context) => input.read.snapshot(MemoryDoc, context)
+  });
   const coreExtension = defineExtension({
     name: 'agent-core',
-    sections: [
-      // Re-rendered before every request, so edits/new skills survive compaction and new conversations.
-      // One shared per-render budget (keyed by `input`, same as discovery) caps their total size.
-      section('soul', async (input) => {
-        const soul = (await discoverWorkspaceForRender(input, WORKSPACE_DIR)).soul.trim() || undefined;
-        return applyPromptBudget(input, 'soul', soul);
-      }),
-      section('available_tools_and_skills', async (input) => {
-        const discovery = renderDiscovery(await discoverWorkspaceForRender(input, WORKSPACE_DIR));
-        return applyPromptBudget(input, 'available_tools_and_skills', discovery);
-      }),
-      section('current_state', async (input, context) => {
-        const memory = renderMemory(await input.read.snapshot(MemoryDoc, context));
-        return applyPromptBudget(input, 'current_state', memory);
-      })
-    ],
+    sections: promptAssembly.sections.map((promptSection) =>
+      section(promptSection.name, (input, context) => promptSection.render(input, context))
+    ),
     tools: [
       ...createMemoryTools(() => harnessRef, DATA_DIR),
       // Python (Monty) counterpart of the JS codemode tool below.

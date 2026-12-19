@@ -1,7 +1,7 @@
 /* Pure chat-message validation for the conversation messages route.
  * No external imports: safe to unit-test with plain Node, no SvelteKit needed. */
 
-/** Generous cap matching the voice gateway's text-frame limit (12000 characters). */
+/** Maximum chat message length in characters. */
 export const MAX_MESSAGE_CHARS = 12_000;
 
 export type MessageContentValidation =
