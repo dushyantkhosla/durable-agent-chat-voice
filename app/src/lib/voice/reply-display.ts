@@ -1,11 +1,15 @@
 // Pure display model for a voice reply's Written answer.
 //
-// Shared by the voice screen (and available to Chat rendering): hides the
-// internal [[voice-detail]] marker lines while preserving raw offsets, splits
-// the Spoken gist lead from the detail body, and maps gateway-provided sentence
-// spans onto display pieces without re-segmenting the text client-side.
+// Used by the voice screen alongside app/src/lib/voice-reply.ts (Chat's
+// gist/detail split): hides the internal [[voice-detail]] marker lines while
+// preserving raw offsets, splits the Spoken gist lead from the detail body, and
+// maps gateway-provided sentence spans onto display pieces without
+// re-segmenting the text client-side. The marker constant is shared so the two
+// renderers cannot drift.
 
-export const VOICE_DETAIL_MARKER = '[[voice-detail]]';
+import { VOICE_DETAIL_MARKER } from '../voice-reply.ts';
+
+export { VOICE_DETAIL_MARKER };
 
 export type VoiceSentenceSection = 'gist' | 'detail';
 
