@@ -1453,3 +1453,55 @@ async def test_empty_gist_fallback_detail_audio_carries_detail_sentence_ids(
         assert list(dict.fromkeys(f["sentence_id"] for f in answer_starts)) == [0, 1]
     finally:
         await close_session(session, transport, task)
+
+
+async def test_continue_control_resumes_from_continuation_point_without_model_call(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "The fix is in.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail sentence. Second detail sentence."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        await _drain_audio(session, transport)
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("First detail"), section="detail"
+        )
+        await wait_until(
+            lambda: bool(transport.json_frames("playback_state"))
+            and transport.json_frames("playback_state")[-1]["continuation_available"] is True,
+            label="continuation advertised",
+        )
+        assert transport.json_frames("playback_state")[-1]["active_reply_id"] == "run-1"
+
+        transport.push({"type": "continue"})
+        await wait_until(lambda: len(tts.calls) >= 3, label="detail resumed by control")
+        await asyncio.sleep(0.05)
+
+        assert tts.calls == [
+            "The fix is in.",
+            "First detail sentence.",
+            "Second detail sentence.",
+        ]
+        assert len(bridge.submissions) == 1
+        assert bridge.recorded_turns == []
+        assert bridge.aborts == []
+        assert session.continuation_point is None
+        await wait_until(
+            lambda: transport.json_frames("playback_state")[-1]["continuation_available"] is False,
+            label="continuation cleared after control playback",
+        )
+    finally:
+        await close_session(session, transport, task)
