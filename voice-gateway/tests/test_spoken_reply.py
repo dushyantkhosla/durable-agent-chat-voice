@@ -159,3 +159,124 @@ def test_later_marker_lines_hidden_in_empty_gist_fallback() -> None:
     assert stream.marker_seen is True
     assert stream.detail_continuation_offset is None
     assert all(VOICE_DETAIL_MARKER not in item.text for item in spoken)
+
+
+def test_continuation_phrase_recognises_short_resume_triggers() -> None:
+    from voice_gateway.spoken_reply import is_continuation_phrase
+
+    for phrase in [
+        "go on",
+        "Go on.",
+        "  please go on  ",
+        "go on please",
+        "continue",
+        "continue please",
+        "Keep reading!",
+        "what else",
+        "what else?",
+        "keep going",
+        "carry on",
+        "go ahead",
+    ]:
+        assert is_continuation_phrase(phrase), phrase
+
+    for phrase in [
+        "",
+        "go on to the next section",
+        "explain that term",
+        "what else does the parser do?",
+        "continue explaining the bug",
+        "yes",
+        "stop",
+    ]:
+        assert not is_continuation_phrase(phrase), phrase
+
+
+def test_written_answer_playback_resumes_exact_stored_detail_sentence() -> None:
+    from voice_gateway.spoken_reply import WrittenAnswerPlayback
+
+    raw = (
+        "The fix is in. Tests pass.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "First detail sentence. Second detail sentence with `code`."
+    )
+    start = raw.index("Second detail sentence")
+    playback = WrittenAnswerPlayback(raw, start=start, section="detail")
+    spoken = playback.start() + playback.flush()
+
+    assert [item.text for item in spoken] == ["Second detail sentence with code."]
+    assert spoken[0].raw_start == start
+    assert spoken[0].section == "detail"
+    assert all(VOICE_DETAIL_MARKER not in item.text for item in spoken)
+
+
+def test_written_answer_playback_finishes_gist_before_reading_detail() -> None:
+    from voice_gateway.spoken_reply import WrittenAnswerPlayback
+
+    raw = (
+        "First gist sentence. Second gist sentence.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail sentence."
+    )
+    start = raw.index("Second gist sentence")
+    playback = WrittenAnswerPlayback(raw, start=start, section="gist")
+    spoken = playback.start() + playback.flush()
+
+    assert [item.text for item in spoken] == ["Second gist sentence.", "Detail sentence."]
+    assert [item.section for item in spoken] == ["gist", "detail"]
+    assert spoken[0].raw_start == start
+    assert spoken[1].raw_start == raw.index("Detail sentence")
+
+
+def test_written_answer_playback_hides_later_markers_and_ignores_fenced_ones() -> None:
+    from voice_gateway.spoken_reply import WrittenAnswerPlayback
+
+    raw = (
+        "Gist.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail before code.\n"
+        "```text\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "```\n"
+        "Detail after code.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Hidden repeat."
+    )
+    start = raw.index("Detail before code")
+    playback = WrittenAnswerPlayback(raw, start=start, section="detail")
+    spoken = playback.start() + playback.flush()
+
+    joined = " ".join(item.text for item in spoken)
+    assert [item.text for item in spoken] == [
+        "Detail before code.",
+        CODE_BLOCK_PHRASE,
+        "Detail after code.",
+        "Hidden repeat.",
+    ]
+    assert VOICE_DETAIL_MARKER not in joined
+    assert all(item.section == "detail" for item in spoken)
+
+
+def test_written_answer_playback_streams_new_detail_sentences_as_they_arrive() -> None:
+    from voice_gateway.spoken_reply import WrittenAnswerPlayback
+
+    raw = f"Gist.\n{VOICE_DETAIL_MARKER}\nFirst detail sentence. Sec"
+    start = raw.index("First detail sentence")
+    playback = WrittenAnswerPlayback(raw, start=start, section="detail")
+    spoken = playback.start()
+    assert [item.text for item in spoken] == ["First detail sentence."]
+
+    spoken.extend(playback.feed_delta("ond detail sentence arrives. Third "))
+    assert [item.text for item in spoken] == [
+        "First detail sentence.",
+        "Second detail sentence arrives.",
+    ]
+
+    spoken.extend(playback.feed_delta("detail sentence completes."))
+    spoken.extend(playback.flush())
+    assert [item.text for item in spoken] == [
+        "First detail sentence.",
+        "Second detail sentence arrives.",
+        "Third detail sentence completes.",
+    ]
+    assert all(item.section == "detail" for item in spoken)

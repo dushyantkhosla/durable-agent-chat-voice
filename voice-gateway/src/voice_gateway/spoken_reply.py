@@ -9,6 +9,7 @@ sentence records and keeps the stored remainder silent.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -17,6 +18,28 @@ from .text_sanitizer import SpeechTextChunker, SpokenChunk
 VOICE_DETAIL_MARKER = "[[voice-detail]]"
 
 Section = Literal["gist", "detail"]
+
+_CONTINUATION_CORES = {
+    "go on",
+    "go ahead",
+    "continue",
+    "keep reading",
+    "keep going",
+    "carry on",
+    "what else",
+    "what else is there",
+    "read more",
+}
+
+
+def is_continuation_phrase(text: str) -> bool:
+    """True for a complete short spoken playback-continuation trigger."""
+    words = re.findall(r"[a-z0-9']+", text.lower())
+    while words and words[0] == "please":
+        words.pop(0)
+    while words and words[-1] == "please":
+        words.pop()
+    return " ".join(words) in _CONTINUATION_CORES
 
 
 @dataclass(frozen=True)
@@ -264,6 +287,219 @@ class SpokenReplyStream:
             self._gist_has_content = True
 
     # -- fence-aware line tracking ----------------------------------------
+
+    def _reset_line_fence_state(self) -> None:
+        self._fs_stage = "leading"
+        self._fs_char = None
+        self._fs_count = 0
+        self._fs_indent = 0
+        self._fs_open = None
+
+    def _track_fence_char(self, ch: str) -> None:
+        if self._in_fence is None:
+            if self._fs_stage == "leading":
+                if ch in " \t" and self._fs_indent < 3:
+                    self._fs_indent += 1
+                elif ch in "`~":
+                    self._fs_stage = "chars"
+                    self._fs_char = ch
+                    self._fs_count = 1
+                else:
+                    self._fs_stage = "prose"
+            elif self._fs_stage == "chars":
+                if ch == self._fs_char:
+                    self._fs_count += 1
+                elif self._fs_count >= 3 and self._fs_char is not None:
+                    self._fs_open = _FenceMark(self._fs_char, self._fs_count)
+                    self._fs_stage = "info"
+                else:
+                    self._fs_stage = "prose"
+            return
+
+        fence = self._in_fence
+        if self._fs_stage == "leading":
+            if ch in " \t" and self._fs_indent < 3:
+                self._fs_indent += 1
+            elif ch == fence.char:
+                self._fs_stage = "chars"
+                self._fs_char = fence.char
+                self._fs_count = 1
+            else:
+                self._fs_stage = "invalid"
+        elif self._fs_stage == "chars":
+            if ch == fence.char:
+                self._fs_count += 1
+            elif ch in " \t":
+                if self._fs_count >= fence.length:
+                    self._fs_stage = "trailing"
+                else:
+                    self._fs_stage = "invalid"
+            else:
+                self._fs_stage = "invalid"
+        elif self._fs_stage == "trailing":
+            if ch not in " \t":
+                self._fs_stage = "invalid"
+
+    def _on_newline(self) -> None:
+        if self._in_fence is None:
+            if self._fs_stage == "chars" and self._fs_char is not None and self._fs_count >= 3:
+                self._in_fence = _FenceMark(self._fs_char, self._fs_count)
+            elif self._fs_open is not None:
+                self._in_fence = self._fs_open
+        else:
+            if self._fs_stage in {"chars", "trailing"} and self._fs_count >= self._in_fence.length:
+                self._in_fence = None
+        self._reset_line_fence_state()
+
+
+class WrittenAnswerPlayback:
+    """Replay a stored Written answer from a Continuation point, live or complete.
+
+    Raw offsets stay absolute in the stored answer. Marker lines are hidden
+    with same-length blanks (so offsets never move) and fence-aware, matching
+    :class:`SpokenReplyStream`. New answer text can be appended while a run is
+    still streaming its detail.
+    """
+
+    def __init__(
+        self,
+        raw_text: str,
+        *,
+        start: int,
+        section: Section,
+        max_chunk_chars: int = 320,
+    ) -> None:
+        self.raw_text = raw_text
+        self.start_offset = start
+        self.default_section: Section = section
+        self.max_chunk_chars = max_chunk_chars
+        self.detail_start: int | None = None
+        self._chunker = SpeechTextChunker(max_chunk_chars=max_chunk_chars)
+        self._started = False
+        self._finished = False
+
+        self._cand: str | None = None
+        self._at_line_start = True
+        self._in_fence: _FenceMark | None = None
+        self._fs_stage = "leading"
+        self._fs_char: str | None = None
+        self._fs_count = 0
+        self._fs_indent = 0
+        self._fs_open: _FenceMark | None = None
+
+    # -- public API --------------------------------------------------------
+
+    def start(self) -> list[SpokenSentence]:
+        if self._started:
+            return []
+        self._started = True
+        return self._scan(self.raw_text, 0)
+
+    def feed_delta(self, delta: str) -> list[SpokenSentence]:
+        if self._finished:
+            raise RuntimeError("playback already flushed")
+        if not delta:
+            return []
+        if not self._started:
+            spoken = self.start()
+            offset = len(self.raw_text) if self.raw_text else 0
+        else:
+            spoken = []
+            offset = len(self.raw_text)
+        self.raw_text += delta
+        spoken.extend(self._scan(delta, offset))
+        return spoken
+
+    def flush(self) -> list[SpokenSentence]:
+        if self._finished:
+            return []
+        if not self._started:
+            self._started = True
+            pending = self._scan(self.raw_text, 0)
+        else:
+            pending = []
+        self._finished = True
+        forward: list[str] = []
+        if self._cand is not None:
+            if _candidate_status(self._cand) == "exact":
+                if self.detail_start is None:
+                    self.detail_start = len(self.raw_text)
+                forward.append(_mask_hidden_line(self._cand))
+            # Partial or whitespace-only trailing marker candidates are dropped.
+            self._cand = None
+        if forward:
+            pending.extend(self._feed_chunker("".join(forward)))
+        chunks = self._chunker.flush_spans()
+        pending.extend(self._wrap(chunks))
+        return pending
+
+    # -- scanning ----------------------------------------------------------
+
+    def _scan(self, delta: str, start_offset: int) -> list[SpokenSentence]:
+        forward: list[str] = []
+        index = 0
+        length = len(delta)
+        while index < length:
+            ch = delta[index]
+            abs_pos = start_offset + index
+            if ch == "\n":
+                if self._in_fence is None and self._cand is not None:
+                    if _candidate_status(self._cand) == "exact":
+                        if self.detail_start is None:
+                            self.detail_start = abs_pos + 1
+                        forward.append(_mask_hidden_line(self._cand))
+                        forward.append("\n")
+                        self._cand = None
+                        self._reset_line_fence_state()
+                        self._at_line_start = True
+                        index += 1
+                        continue
+                    forward.append(self._cand)
+                    self._cand = None
+                forward.append("\n")
+                self._on_newline()
+                self._at_line_start = True
+                index += 1
+                continue
+
+            if self._in_fence is None:
+                if self._at_line_start or self._cand is not None:
+                    self._track_fence_char(ch)
+                    if self._cand is None:
+                        self._cand = ""
+                    self._cand += ch
+                    self._at_line_start = False
+                    if _candidate_status(self._cand) == "no":
+                        forward.append(self._cand)
+                        self._cand = None
+                else:
+                    self._track_fence_char(ch)
+                    forward.append(ch)
+            else:
+                self._track_fence_char(ch)
+                forward.append(ch)
+                self._at_line_start = False
+            index += 1
+        if not forward:
+            return []
+        return self._feed_chunker("".join(forward))
+
+    def _feed_chunker(self, text: str) -> list[SpokenSentence]:
+        return self._wrap(self._chunker.feed_spans(text))
+
+    def _wrap(self, chunks: list[SpokenChunk]) -> list[SpokenSentence]:
+        spoken: list[SpokenSentence] = []
+        for chunk in chunks:
+            if chunk.start < self.start_offset:
+                continue
+            if self.detail_start is not None:
+                section: Section = "detail" if chunk.start >= self.detail_start else "gist"
+            else:
+                section = self.default_section
+            spoken.append(SpokenSentence(chunk.text, chunk.start, chunk.end, section))
+        return spoken
+
+    # -- fence tracking (same rules as SpokenReplyStream) ------------------
 
     def _reset_line_fence_state(self) -> None:
         self._fs_stage = "leading"
