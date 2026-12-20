@@ -913,6 +913,38 @@ async def test_speech_budget_zero_speaks_every_sentence(base_settings: Settings)
         await close_session(session, transport, task)
 
 
+async def test_mock_agent_voice_reply_uses_gist_marker_detail_and_speaks_only_gist(base_settings: Settings) -> None:
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["What can you do?"]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="mock voice submission")
+        await wait_until(
+            lambda: bool(transport.json_frames("transcript"))
+            and transport.json_frames("transcript")[-1]["active"] is False
+            and len(transport.json_frames("transcript")[-1]["messages"]) >= 2,
+            timeout=4.0,
+            label="mock voice reply committed",
+        )
+        await wait_until(lambda: len(tts.calls) >= 1, label="mock gist speech")
+        await asyncio.sleep(0.05)
+
+        stored = transport.json_frames("transcript")[-1]["messages"][1]["text"]
+        marker_line = f"\n{VOICE_DETAIL_MARKER}\n"
+        assert marker_line in stored
+        gist, detail = stored.split(marker_line, 1)
+        assert gist.strip() and detail.strip()
+        assert not any(VOICE_DETAIL_MARKER in call for call in tts.calls)
+        assert not any("Try telling me" in call for call in tts.calls)
+        assert any("mock mode" in call for call in tts.calls)
+        assert session.continuation_point == ContinuationPoint(
+            offset=stored.index(detail.lstrip()), section="detail"
+        )
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_say_frame_submits_marked_voice_turn_and_speaks_reply(base_settings: Settings) -> None:
     session, transport, task, bridge, stt, tts = await start_session(base_settings, transcripts=[])
     try:

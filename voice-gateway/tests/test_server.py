@@ -284,6 +284,13 @@ def test_websocket_voice_loop_round_trip() -> None:
                 lambda fs: any(f.get("type") == "audio_end" for f in fs)
                 and any(f.get("type") == "transcript" and not f.get("active") and len(f.get("messages", [])) == 2 for f in fs),
             )
+            # A dual-section reply finishes its spoken gist before the detail
+            # stream ends, so acknowledge any audio_end already collected.
+            for frame in frames:
+                if frame.get("type") == "audio_end":
+                    ws.send_text(
+                        json.dumps({"type": "playback_drained", "generation": frame["generation"]})
+                    )
             types = [f.get("type") for f in frames]
             assert "vad" in types and "user_transcript" in types
             assert "audio_start" in types and "_binary" in types and "audio_end" in types
