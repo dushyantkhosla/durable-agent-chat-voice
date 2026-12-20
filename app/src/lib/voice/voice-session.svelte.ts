@@ -68,7 +68,10 @@ export class VoiceSession {
   completedTurns = $state(0);
   greetingText = $state('');
   emptyConversation = $state(true);
-  answer = $state<VoiceAnswer | null>(null);
+  answers = $state<VoiceAnswer[]>([]);
+  activeReplyId = $state<string | null>(null);
+  continuationAvailable = $state(false);
+  paused = $state(false);
 
   private autoStart = true;
   private destroyed = false;
@@ -122,7 +125,10 @@ export class VoiceSession {
     this.errorMessage = '';
     this.fatalError = false;
     this.greetingText = '';
-    this.answer = null;
+    this.answers = [];
+    this.activeReplyId = null;
+    this.continuationAvailable = false;
+    this.paused = false;
     this.startMeterLoop();
     this.openSocket(conversationId, false);
   }
@@ -325,10 +331,14 @@ export class VoiceSession {
         break;
       case 'sync':
         if (this.fatalError) break;
+        this.answers = [];
+        this.activeReplyId = null;
+        this.continuationAvailable = false;
+        this.paused = false;
         if (Array.isArray(frame.messages)) {
           this.emptyConversation = frame.messages.length === 0;
         }
-        this.hydrateAnswer(frame.messages, frame.partial_text);
+        this.hydrateAnswers(frame.messages, frame.partial_text);
         if (frame.speaking) this.status = 'speaking';
         else if (frame.active) this.status = frame.phase === 'working' ? 'working' : 'thinking';
         else this.status = 'idle';
@@ -337,7 +347,7 @@ export class VoiceSession {
         if (this.fatalError) break;
         if (Array.isArray(frame.messages)) {
           this.emptyConversation = frame.messages.length === 0;
-          this.hydrateAnswer(frame.messages, frame.partial_text);
+          this.reconcileAnswers(frame.messages, frame.partial_text);
         }
         break;
       case 'state': {
@@ -369,21 +379,25 @@ export class VoiceSession {
         const replyId =
           typeof frame.run_key === 'string' && frame.run_key
             ? frame.run_key
-            : (this.answer?.replyId ?? 'live');
-        if (!this.answer || this.answer.replyId !== replyId) {
-          this.answer = {
-            replyId,
-            text: frame.delta,
-            sentences: [],
-            activeSentenceId: null,
-            complete: false
-          };
+            : (this.activeReplyId ?? this.answers[this.answers.length - 1]?.replyId ?? 'live');
+        const existing = this.answers.find((item) => item.replyId === replyId);
+        if (!existing) {
+          this.answers = [
+            ...this.answers,
+            {
+              replyId,
+              text: frame.delta,
+              sentences: [],
+              activeSentenceId: null,
+              complete: false
+            }
+          ];
         } else {
-          this.answer = {
-            ...this.answer,
-            text: this.answer.text + frame.delta,
-            complete: false
-          };
+          this.answers = this.answers.map((item) =>
+            item.replyId === replyId
+              ? { ...item, text: item.text + frame.delta, complete: false }
+              : item
+          );
         }
         break;
       }
@@ -393,12 +407,15 @@ export class VoiceSession {
           this.completedTurns += 1;
         }
         const replyId =
-          typeof frame.run_key === 'string' ? frame.run_key : (this.answer?.replyId ?? '');
-        if (this.answer && this.answer.replyId === replyId) {
+          typeof frame.run_key === 'string'
+            ? frame.run_key
+            : (this.activeReplyId ?? this.answers[this.answers.length - 1]?.replyId ?? '');
+        this.answers = this.answers.map((item) => {
+          if (item.replyId !== replyId) return item;
           const text =
-            typeof frame.text === 'string' && frame.text ? frame.text : this.answer.text;
-          this.answer = { ...this.answer, text, complete: true };
-        }
+            typeof frame.text === 'string' && frame.text ? frame.text : item.text;
+          return { ...item, text, complete: true };
+        });
         break;
       }
       case 'reply_sentences': {
@@ -425,25 +442,25 @@ export class VoiceSession {
         }
         const replyId = typeof frame.reply_id === 'string' ? frame.reply_id : '';
         const complete = frame.complete === true;
-        if (!this.answer) {
-          this.answer = {
-            replyId: replyId || 'live',
-            text: '',
-            sentences,
-            activeSentenceId: null,
-            complete
-          };
-        } else if (replyId && this.answer.replyId !== replyId) {
-          this.answer =
-            this.answer.replyId === 'stored' || this.answer.text === ''
-              ? { ...this.answer, replyId, sentences, activeSentenceId: null, complete }
-              : { replyId, text: '', sentences, activeSentenceId: null, complete };
+        if (!replyId) break;
+        const existing = this.answers.find((item) => item.replyId === replyId);
+        if (!existing) {
+          this.answers = [
+            ...this.answers,
+            {
+              replyId,
+              text: '',
+              sentences,
+              activeSentenceId: null,
+              complete
+            }
+          ];
         } else {
-          this.answer = {
-            ...this.answer,
-            sentences,
-            complete: this.answer.complete || complete
-          };
+          this.answers = this.answers.map((item) =>
+            item.replyId === replyId
+              ? { ...item, sentences, complete: item.complete || complete }
+              : item
+          );
         }
         break;
       }
@@ -453,9 +470,24 @@ export class VoiceSession {
             ? frame.sentence_id
             : null;
         const replyId = typeof frame.reply_id === 'string' ? frame.reply_id : '';
-        if (this.answer && (!replyId || this.answer.replyId === replyId)) {
-          this.answer = { ...this.answer, activeSentenceId: sentenceId };
-        }
+        const targetId =
+          replyId || this.activeReplyId || this.answers[this.answers.length - 1]?.replyId || '';
+        this.answers = this.answers.map((item) =>
+          item.replyId === targetId
+            ? { ...item, activeSentenceId: sentenceId }
+            : item.activeSentenceId === null
+              ? item
+              : { ...item, activeSentenceId: null }
+        );
+        break;
+      }
+      case 'playback_state': {
+        this.activeReplyId =
+          typeof frame.active_reply_id === 'string' && frame.active_reply_id
+            ? frame.active_reply_id
+            : null;
+        this.continuationAvailable = frame.continuation_available === true;
+        this.paused = frame.paused === true;
         break;
       }
       case 'audio_start':
@@ -466,8 +498,10 @@ export class VoiceSession {
         break;
       case 'stop_audio':
         this.playbackOnStop(frame);
-        if (this.answer && this.answer.activeSentenceId !== null) {
-          this.answer = { ...this.answer, activeSentenceId: null };
+        if (this.answers.some((item) => item.activeSentenceId !== null)) {
+          this.answers = this.answers.map((item) =>
+            item.activeSentenceId === null ? item : { ...item, activeSentenceId: null }
+          );
         }
         if (this.listening) this.status = 'listening';
         else if (this.status === 'speaking') this.status = 'idle';
@@ -525,36 +559,116 @@ export class VoiceSession {
     return sent;
   }
 
-  private hydrateAnswer(messages: unknown, partial: unknown): void {
-    if (this.answer) return;
+  /** Resume playback from the gateway's Continuation point. */
+  continuePlayback(): boolean {
+    if (!this.connected) return false;
+    this.ensurePlaybackCtx();
+    return this.sendJson({ type: 'continue' });
+  }
+
+  /** Pause/stop playback at the last completed sentence, keeping the point. */
+  pausePlayback(): boolean {
+    if (!this.connected) return false;
+    return this.sendJson({ type: 'pause_playback' });
+  }
+
+  /** Speak an answer from a specific gateway sentence and move the point. */
+  tapSentence(replyId: string, sentenceId: number): boolean {
+    if (!this.connected || !replyId || !Number.isInteger(sentenceId)) return false;
+    this.ensurePlaybackCtx();
+    return this.sendJson({ type: 'tap_sentence', reply_id: replyId, sentence_id: sentenceId });
+  }
+
+  private hydrateAnswers(messages: unknown, partial: unknown): void {
+    const next: VoiceAnswer[] = [];
     if (Array.isArray(messages)) {
-      for (let index = messages.length - 1; index >= 0; index--) {
-        const message = messages[index] as { role?: unknown; text?: unknown } | null;
+      for (const item of messages) {
+        if (!item || typeof item !== 'object') continue;
+        const message = item as { id?: unknown; role?: unknown; text?: unknown };
         if (
-          message &&
-          message.role === 'assistant' &&
-          typeof message.text === 'string' &&
-          message.text
+          message.role !== 'assistant' ||
+          typeof message.text !== 'string' ||
+          !message.text
         ) {
-          this.answer = {
-            replyId: 'stored',
-            text: message.text,
-            sentences: [],
-            activeSentenceId: null,
-            complete: true
-          };
-          return;
+          continue;
         }
+        const replyId = typeof message.id === 'string' && message.id ? message.id : 'stored';
+        next.push({
+          replyId,
+          text: message.text,
+          sentences: [],
+          activeSentenceId: null,
+          complete: true
+        });
       }
     }
-    if (typeof partial === 'string' && partial) {
-      this.answer = {
+    if (next.length === 0 && typeof partial === 'string' && partial) {
+      next.push({
         replyId: 'live',
         text: partial,
         sentences: [],
         activeSentenceId: null,
         complete: false
-      };
+      });
+    }
+    this.answers = next;
+  }
+
+  private reconcileAnswers(messages: unknown, partial: unknown): void {
+    if (!Array.isArray(messages)) return;
+    const existing = [...this.answers];
+    const next: VoiceAnswer[] = [];
+    for (const item of messages) {
+      if (!item || typeof item !== 'object') continue;
+      const message = item as { id?: unknown; role?: unknown; text?: unknown };
+      if (
+        message.role !== 'assistant' ||
+        typeof message.text !== 'string' ||
+        !message.text
+      ) {
+        continue;
+      }
+      const text = message.text;
+      const replyId = typeof message.id === 'string' && message.id ? message.id : 'stored';
+      let found = existing.find((answer) => answer.replyId === replyId);
+      if (!found) {
+        found = existing.find(
+          (answer) =>
+            answer.text === text ||
+            (answer.text.length > 0 && text.startsWith(answer.text)) ||
+            (text.length > 0 && answer.text.startsWith(text))
+        );
+      }
+      if (found) {
+        next.push({ ...found, replyId, text, complete: true });
+      } else {
+        next.push({
+          replyId,
+          text,
+          sentences: [],
+          activeSentenceId: null,
+          complete: true
+        });
+      }
+    }
+    // Keep any still-live answer not yet committed to the transcript.
+    for (const answer of existing) {
+      if (!answer.complete && !next.some((item) => item.replyId === answer.replyId)) {
+        next.push(answer);
+      }
+    }
+    if (next.length > 0) {
+      this.answers = next;
+    } else if (typeof partial === 'string' && partial && this.answers.length === 0) {
+      this.answers = [
+        {
+          replyId: 'live',
+          text: partial,
+          sentences: [],
+          activeSentenceId: null,
+          complete: false
+        }
+      ];
     }
   }
 
@@ -932,8 +1046,10 @@ export class VoiceSession {
     this.agentSpeaking = false;
     this.agentLevel = 0;
     this.greetingText = '';
-    if (this.answer && this.answer.activeSentenceId !== null) {
-      this.answer = { ...this.answer, activeSentenceId: null };
+    if (this.answers.some((item) => item.activeSentenceId !== null)) {
+      this.answers = this.answers.map((item) =>
+        item.activeSentenceId === null ? item : { ...item, activeSentenceId: null }
+      );
     }
     if (this.playbackCtx) this.nextStartTime = this.playbackCtx.currentTime;
   }
