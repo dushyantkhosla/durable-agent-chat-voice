@@ -3,6 +3,7 @@
 // and the voice screen hide it when displaying the message.
 
 export const VOICE_DETAIL_MARKER = '[[voice-detail]]';
+const VOICE_TAG_LINE = '[[voice]]';
 
 export type VoiceReplySections = {
   /** True when the reply contains a boundary marker outside fenced code. */
@@ -13,13 +14,17 @@ export type VoiceReplySections = {
   detail: string;
 };
 
-function candidateStatus(line: string): 'prefix' | 'exact' | 'no' {
+function candidateStatus(line: string): 'prefix' | 'exact' | 'hidden' | 'no' {
   let index = 0;
   while (index < line.length && (line[index] === ' ' || line[index] === '\t')) index += 1;
   const rest = line.slice(index);
   if (rest === '') return 'prefix';
   if (rest === VOICE_DETAIL_MARKER) return 'exact';
+  if (rest === VOICE_TAG_LINE) return 'hidden';
   if (rest.length < VOICE_DETAIL_MARKER.length && VOICE_DETAIL_MARKER.startsWith(rest)) {
+    return 'prefix';
+  }
+  if (rest.length < VOICE_TAG_LINE.length && VOICE_TAG_LINE.startsWith(rest)) {
     return 'prefix';
   }
   if (
@@ -27,6 +32,12 @@ function candidateStatus(line: string): 'prefix' | 'exact' | 'no' {
     [...rest.slice(VOICE_DETAIL_MARKER.length)].every((ch) => ch === ' ' || ch === '\t' || ch === '\r')
   ) {
     return 'exact';
+  }
+  if (
+    rest.startsWith(VOICE_TAG_LINE) &&
+    [...rest.slice(VOICE_TAG_LINE.length)].every((ch) => ch === ' ' || ch === '\t' || ch === '\r')
+  ) {
+    return 'hidden';
   }
   return 'no';
 }
@@ -135,6 +146,10 @@ export function splitVoiceReply(text: string): VoiceReplySections {
     if (status === 'exact') {
       hasMarker = true;
       boundarySeen = true;
+      fence.resetLine();
+      continue;
+    }
+    if (status === 'hidden') {
       fence.resetLine();
       continue;
     }

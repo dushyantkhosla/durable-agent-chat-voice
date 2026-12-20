@@ -76,6 +76,31 @@ def test_marker_inside_fenced_code_is_not_a_boundary() -> None:
     assert all(item.section == "gist" for item in spoken)
 
 
+def test_stray_voice_tag_line_is_hidden_without_being_a_boundary() -> None:
+    parts = ["[[voice", "]]\nGist here.\n", f"{VOICE_DETAIL_MARKER}\n", "[[voice]]\nDetail here."]
+    raw = "".join(parts)
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+    assert [s.text for s in spoken] == ["Gist here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset == raw.index("Detail here.")
+    assert all("[[voice" not in s.text for s in stream.sentences)
+    assert all("[[voice" not in raw[s.raw_start : s.raw_end] for s in stream.sentences)
+    assert [s.text for s in segment_written_answer(raw)] == ["Gist here.", "Detail here."]
+
+
+def test_written_answer_playback_hides_stray_voice_tag_lines() -> None:
+    raw = f"[[voice]]\nGist here.\n{VOICE_DETAIL_MARKER}\n[[voice]]\nDetail here."
+    start = raw.index("Detail here.")
+    playback = WrittenAnswerPlayback(raw, start=start, section="detail")
+    spoken = playback.start() + playback.flush()
+    assert [s.text for s in spoken] == ["Detail here."]
+    assert all("[[voice" not in s.text for s in spoken)
+
+
 def test_marker_inside_fence_in_detail_is_code_content_not_boundary() -> None:
     raw = (
         "Gist here.\n"

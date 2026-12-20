@@ -99,6 +99,22 @@ describe('splitVoiceReply', () => {
     assert.equal(sections.detail, raw);
   });
 
+  it('hides stray [[voice]] tag lines without treating them as a boundary', () => {
+    const raw = ['[[voice]]', 'Gist.', '[[voice-detail]]', '[[voice]]', 'Detail.'].join('\n');
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, true);
+    assert.equal(sections.gist, 'Gist.');
+    assert.equal(sections.detail, 'Detail.');
+  });
+
+  it('hides stray [[voice]] tag lines in markerless replies', () => {
+    const raw = ['[[voice]]', 'Plain answer.'].join('\n');
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, false);
+    assert.equal(sections.gist, null);
+    assert.equal(sections.detail, 'Plain answer.');
+  });
+
   it('treats a trailing full marker line at end of text as a boundary', () => {
     const sections = splitVoiceReply('All done here.\n[[voice-detail]]');
     assert.equal(sections.hasMarker, true);

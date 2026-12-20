@@ -47,6 +47,7 @@ _URL_RE = re.compile(r"https?://[^\s<>\]\)\"']+", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _HAS_WORD_RE = re.compile(r"[A-Za-z0-9]")
 _BARE_SNAKE_CASE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b")
+_VOICE_TAG_TOKEN_RE = re.compile(r"\[\[voice(?:-detail)?\]\]")
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +196,7 @@ def _tidy_spacing(text: str) -> str:
 def _sanitize_inline(text: str) -> str:
     text = _replace_inline_markdown(text)
     text = _replace_inline_code(text)
+    text = _VOICE_TAG_TOKEN_RE.sub(" ", text)
     text = _BARE_SNAKE_CASE_RE.sub("a code reference", text)
     text = _replace_json_spans(text)
     text = _replace_artifacts(text)

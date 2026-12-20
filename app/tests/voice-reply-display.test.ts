@@ -82,6 +82,21 @@ describe('Written answer display: marker hiding and gist lead', () => {
     assert.equal(inline.sections[0]!.text, 'Use [[voice-detail]] literally.');
   });
 
+  it('hides stray [[voice]] tag lines while keeping offsets', () => {
+    const raw = `[[voice]]\nGist here.\n${VOICE_DETAIL_MARKER}\n[[voice]]\nDetail here.`;
+    const parsed = parseVoiceAnswer(raw);
+    assert.equal(parsed.hasMarker, true);
+    assert.deepEqual(
+      parsed.sections.map((section) => [section.section, section.text]),
+      [
+        ['gist', 'Gist here.'],
+        ['detail', 'Detail here.']
+      ]
+    );
+    assert.equal(parsed.masked.length, raw.length);
+    assert.ok(!parsed.masked.includes('[[voice'));
+  });
+
   it('treats a marker-first reply as detail only', () => {
     const parsed = parseVoiceAnswer(`${VOICE_DETAIL_MARKER}\nDetail only.`);
     assert.equal(parsed.hasMarker, true);

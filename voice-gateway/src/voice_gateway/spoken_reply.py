@@ -18,6 +18,9 @@ from typing import Literal
 from .text_sanitizer import SpeechTextChunker, SpokenChunk
 
 VOICE_DETAIL_MARKER = "[[voice-detail]]"
+# A stray voice-tag line is hidden like a later marker line but is not a
+# boundary (the real model occasionally echoes this tag before the gist).
+VOICE_TAG_LINE = "[[voice]]"
 
 Section = Literal["gist", "detail"]
 
@@ -98,8 +101,8 @@ class _FenceMark:
     length: int
 
 
-def _candidate_status(line: str) -> Literal["prefix", "exact", "no"]:
-    """Classify a potentially-marker line without newline."""
+def _candidate_status(line: str) -> Literal["prefix", "exact", "hidden", "no"]:
+    """Classify a potentially-marker or stray-tag line without newline."""
     index = 0
     while index < len(line) and line[index] in " \t":
         index += 1
@@ -108,12 +111,20 @@ def _candidate_status(line: str) -> Literal["prefix", "exact", "no"]:
         return "prefix"
     if rest == VOICE_DETAIL_MARKER:
         return "exact"
+    if rest == VOICE_TAG_LINE:
+        return "hidden"
     if len(rest) < len(VOICE_DETAIL_MARKER) and VOICE_DETAIL_MARKER.startswith(rest):
+        return "prefix"
+    if len(rest) < len(VOICE_TAG_LINE) and VOICE_TAG_LINE.startswith(rest):
         return "prefix"
     if rest.startswith(VOICE_DETAIL_MARKER) and all(
         ch in " \t\r" for ch in rest[len(VOICE_DETAIL_MARKER) :]
     ):
         return "exact"
+    if rest.startswith(VOICE_TAG_LINE) and all(
+        ch in " \t\r" for ch in rest[len(VOICE_TAG_LINE) :]
+    ):
+        return "hidden"
     return "no"
 
 
@@ -174,12 +185,22 @@ class SpokenReplyStream:
             abs_pos = start + index
             if ch == "\n":
                 if self._in_fence is None and self._cand is not None:
-                    if _candidate_status(self._cand) == "exact":
+                    status = _candidate_status(self._cand)
+                    if status == "exact":
                         self._on_marker_line(
                             detail_start=abs_pos + 1,
                             marker_text=self._cand + "\n",
                             forward=forward,
                             spoken=spoken,
+                        )
+                        self._cand = None
+                        self._reset_line_fence_state()
+                        self._at_line_start = True
+                        index += 1
+                        continue
+                    if status == "hidden":
+                        self._append_forward(
+                            forward, _mask_hidden_line(self._cand + "\n")
                         )
                         self._cand = None
                         self._reset_line_fence_state()
@@ -238,6 +259,8 @@ class SpokenReplyStream:
                     forward=forward,
                     spoken=spoken,
                 )
+            elif status == "hidden":
+                forward.append(_mask_hidden_line(self._cand))
             # A partial marker (or whitespace-only candidate) at end of run is
             # dropped, never spoken.
             self._cand = None
@@ -296,10 +319,32 @@ class SpokenReplyStream:
     def _update_detail_continuation(self) -> None:
         if self._detail_start is None or self.detail_continuation_offset is not None:
             return
-        for index, ch in enumerate(self.raw_text[self._detail_start :]):
-            if not ch.isspace():
-                self.detail_continuation_offset = self._detail_start + index
-                break
+        raw = self.raw_text
+        pos = self._detail_start
+        while pos < len(raw):
+            newline = raw.find("\n", pos)
+            line_end = len(raw) if newline == -1 else newline
+            line = raw[pos:line_end].rstrip("\r")
+            if not line.strip():
+                if newline == -1:
+                    return
+                pos = newline + 1
+                continue
+            status = _candidate_status(line)
+            if status in {"exact", "hidden"}:
+                if newline == -1:
+                    return
+                pos = newline + 1
+                continue
+            if status == "prefix" and newline == -1:
+                return
+            for index in range(pos, line_end):
+                if not raw[index].isspace():
+                    self.detail_continuation_offset = index
+                    return
+            if newline == -1:
+                return
+            pos = newline + 1
 
     # -- chunker bridge ----------------------------------------------------
 
@@ -463,9 +508,12 @@ class WrittenAnswerPlayback:
         self._finished = True
         forward: list[str] = []
         if self._cand is not None:
-            if _candidate_status(self._cand) == "exact":
+            status = _candidate_status(self._cand)
+            if status == "exact":
                 if self.detail_start is None:
                     self.detail_start = len(self.raw_text)
+                forward.append(_mask_hidden_line(self._cand))
+            elif status == "hidden":
                 forward.append(_mask_hidden_line(self._cand))
             # Partial or whitespace-only trailing marker candidates are dropped.
             self._cand = None
@@ -486,9 +534,18 @@ class WrittenAnswerPlayback:
             abs_pos = start_offset + index
             if ch == "\n":
                 if self._in_fence is None and self._cand is not None:
-                    if _candidate_status(self._cand) == "exact":
+                    status = _candidate_status(self._cand)
+                    if status == "exact":
                         if self.detail_start is None:
                             self.detail_start = abs_pos + 1
+                        forward.append(_mask_hidden_line(self._cand))
+                        forward.append("\n")
+                        self._cand = None
+                        self._reset_line_fence_state()
+                        self._at_line_start = True
+                        index += 1
+                        continue
+                    if status == "hidden":
                         forward.append(_mask_hidden_line(self._cand))
                         forward.append("\n")
                         self._cand = None

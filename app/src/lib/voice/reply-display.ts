@@ -65,13 +65,19 @@ function isFenceCloser(line: string, fence: Fence): boolean {
   return new RegExp(`^[ \\t]{0,3}${escaped}{${fence.length},}[ \\t]*$`).test(trimmed);
 }
 
-function markerStatus(line: string): 'exact' | 'prefix' | 'no' {
+const VOICE_TAG_LINE = '[[voice]]';
+
+function markerStatus(line: string): 'exact' | 'hidden' | 'prefix' | 'no' {
   let index = 0;
   while (index < line.length && (line[index] === ' ' || line[index] === '\t')) index++;
   const rest = line.slice(index);
   if (rest === '') return 'prefix';
   if (rest === VOICE_DETAIL_MARKER) return 'exact';
+  if (rest === VOICE_TAG_LINE) return 'hidden';
   if (rest.length < VOICE_DETAIL_MARKER.length && VOICE_DETAIL_MARKER.startsWith(rest)) {
+    return 'prefix';
+  }
+  if (rest.length < VOICE_TAG_LINE.length && VOICE_TAG_LINE.startsWith(rest)) {
     return 'prefix';
   }
   if (
@@ -79,6 +85,12 @@ function markerStatus(line: string): 'exact' | 'prefix' | 'no' {
     /^[ \t\r]*$/.test(rest.slice(VOICE_DETAIL_MARKER.length))
   ) {
     return 'exact';
+  }
+  if (
+    rest.startsWith(VOICE_TAG_LINE) &&
+    /^[ \t\r]*$/.test(rest.slice(VOICE_TAG_LINE.length))
+  ) {
+    return 'hidden';
   }
   return 'no';
 }
@@ -132,6 +144,8 @@ export function parseVoiceAnswer(
             gistEnd = index;
             detailStart = next;
           }
+          maskLine(chars, index, index + line.length);
+        } else if (status === 'hidden') {
           maskLine(chars, index, index + line.length);
         } else if (status === 'prefix' && !hasNewline && (streaming || line.trim().length > 0)) {
           // A trailing partial marker line is held, never shown.

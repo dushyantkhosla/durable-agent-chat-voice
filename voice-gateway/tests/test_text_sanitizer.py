@@ -37,6 +37,13 @@ def test_inline_code_paths_urls_and_markdown_are_sanitized() -> None:
     assert "Done!" in spoken
 
 
+def test_inline_voice_tag_tokens_are_not_spoken() -> None:
+    spoken = sanitize_text("Start [[voice]] then [[voice-detail]] end.")
+    assert "[[" not in spoken
+    assert "voice" not in spoken
+    assert spoken == "Start then end."
+
+
 def test_inline_code_commands_flags_and_multi_word_snippets_are_summarized() -> None:
     raw = "It is a thin wrapper around `wc -w` and stops on `-e` failures."
     spoken = sanitize_text(raw)
