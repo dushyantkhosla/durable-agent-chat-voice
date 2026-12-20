@@ -37,9 +37,13 @@ set_env() {
 }
 
 prompt_default() {
-  # prompt_default VAR "Label" "default"
+  # prompt_default VAR "Label" "default" — brackets only shown for non-empty defaults.
   local var="$1" label="$2" default="$3" answer
-  read -r -p "${label} [${default}]: " answer
+  if [ -n "$default" ]; then
+    read -r -p "${label} [${default}]: " answer
+  else
+    read -r -p "${label}: " answer
+  fi
   if [ -z "$answer" ]; then answer="$default"; fi
   printf -v "$var" '%s' "$answer"
 }
@@ -69,8 +73,16 @@ port_in_use() {
 }
 
 next_free_port() {
-  local p="$1"
-  while port_in_use "$p"; do p=$((p + 1)); done
+  # First port not in use — except a port held only by our own previous
+  # agent-web container counts as reusable (redeploy after rm .env would
+  # otherwise drift upward past our own still-running web container).
+  local p="$1" owners foreign
+  while port_in_use "$p"; do
+    owners=$(docker ps --format '{{.Names}}' --filter "publish=${p}" 2>/dev/null)
+    foreign=$(printf '%s\n' "$owners" | grep -vx 'agent-web' || true)
+    if [ -n "$owners" ] && [ -z "$foreign" ]; then break; fi
+    p=$((p + 1))
+  done
   echo "$p"
 }
 
@@ -90,7 +102,7 @@ offer_next_free_port() {
   set_env PORT "$suggested"
   DEPLOY_PORT="$suggested"
   local current_url
-  current_url=$(grep -E '^PUBLIC_URL=' .env | tail -1 | cut -d= -f2-)
+  current_url=$(grep -E '^PUBLIC_URL=' .env | tail -1 | cut -d= -f2- || true)
   if [ -n "$current_url" ]; then
     # Ports are plain integers, safe to interpolate into the sed pattern.
     new_url=$(printf '%s' "$current_url" | sed -E "s/:${current}([/:]|$)/:${suggested}\\1/")
@@ -185,6 +197,7 @@ if [ ! -f .env ]; then
       fi
     fi
 
+    section "Agent"
     prompt_default AGENT_NAME_VALUE "AGENT_NAME" "Assistant"
     set_env AGENT_NAME "$AGENT_NAME_VALUE"
 
@@ -217,7 +230,7 @@ if [ ! -f .env ]; then
       set_env PUBLIC_URL "$PUBLIC_URL_VALUE"
     fi
 
-    prompt_default HTTPS_VALUE "Serving over HTTPS (sets COOKIE_SECURE) [y/N]" ""
+    prompt_default HTTPS_VALUE "Serving over HTTPS (sets COOKIE_SECURE)" "y/N"
     case "$HTTPS_VALUE" in
       y|Y|yes|YES) set_env COOKIE_SECURE "true" ;;
       *)           set_env COOKIE_SECURE "false" ;;
@@ -235,12 +248,12 @@ fi
 # --- Provider-key preflight (every run) ------------------------------------
 # OK if the key is in the host environment (compose reads it directly) or in
 # .env. Otherwise fail here with instructions instead of deploying broken.
-PREFLIGHT_PROVIDER=$(grep -E '^MODEL_PROVIDER=' .env | tail -1 | cut -d= -f2-)
+PREFLIGHT_PROVIDER=$(grep -E '^MODEL_PROVIDER=' .env | tail -1 | cut -d= -f2- || true)
 PREFLIGHT_KEY_VAR=$(provider_key_var "$PREFLIGHT_PROVIDER")
 if [ -n "$PREFLIGHT_KEY_VAR" ]; then
   if [ -n "${!PREFLIGHT_KEY_VAR:-}" ] && [ "${DECLINED_ENV_KEY:-}" != "$PREFLIGHT_KEY_VAR" ]; then
     if [ "${APPROVED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; then
-      echo "Using ${PREFLIGHT_KEY_VAR} from your environment (approved above)."
+      : # already announced + approved during setup this run; stay quiet
     elif section "Provider API key" && approve_env_key "$PREFLIGHT_KEY_VAR"; then
       echo "Using ${PREFLIGHT_KEY_VAR} from your environment."
     elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
@@ -276,14 +289,14 @@ fi
 # --- Port preflight (every run) ---------------------------------------------
 # Abort early (with a clear message) if the configured host port is held by a
 # process other than our own web container, instead of a raw docker bind error.
-DEPLOY_PORT=$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2-)
+DEPLOY_PORT=$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2- || true)
 DEPLOY_PORT="${DEPLOY_PORT:-3000}"
 if port_in_use "$DEPLOY_PORT"; then
   # Our own agent-web holding the port is fine (redeploy); any other holder
   # will collide at bind time. Offer the next free port (updating .env) —
   # the same flow as first-run setup — instead of failing outright.
   PORT_OWNERS=$(docker ps --format '{{.Names}}' --filter "publish=${DEPLOY_PORT}" 2>/dev/null)
-  FOREIGN_OWNERS=$(printf '%s\n' "$PORT_OWNERS" | grep -vx 'agent-web' | head -3)
+  FOREIGN_OWNERS=$(printf '%s\n' "$PORT_OWNERS" | grep -vx 'agent-web' | head -3 || true)
   PORT_CONFLICT=0
   if [ -n "$FOREIGN_OWNERS" ]; then
     echo "Host port ${DEPLOY_PORT} is already published by: $(printf '%s' "$FOREIGN_OWNERS" | paste -sd ', ' -)"
@@ -301,7 +314,7 @@ fi
 # --- Caddy hint --------------------------------------------------------------
 # When PUBLIC_URL names a host, print the exact entry for the user's own
 # (outer) Caddy so the subdomain proxies to this stack's published port.
-PUBLIC_URL_VAL=$(grep -E '^PUBLIC_URL=' .env | tail -1 | cut -d= -f2-)
+PUBLIC_URL_VAL=$(grep -E '^PUBLIC_URL=' .env | tail -1 | cut -d= -f2- || true)
 case "$PUBLIC_URL_VAL" in
   http://*|https://*)
     PUBLIC_HOST=$(printf '%s' "$PUBLIC_URL_VAL" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://([^/:]+).*#\1#')
