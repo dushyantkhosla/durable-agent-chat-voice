@@ -10,6 +10,7 @@
   import { resolveSelectedConversation } from '$lib/conversation-selection';
   import { cn } from '$lib/utils';
   import { VoiceSession } from '$lib/voice/voice-session.svelte';
+  import { buildVoiceAnswerView } from '$lib/voice/reply-display';
   import type { MemoryItem } from '$lib/types';
 
   type WaveMode = 'idle' | 'listening' | 'user' | 'agent' | 'processing' | 'error';
@@ -177,7 +178,24 @@
     void refreshMemory();
   });
 
+  function tapPiece(replyId: string, sentenceId: number | null) {
+    if (sentenceId === null) return;
+    session.tapSentence(replyId, sentenceId);
+  }
+
   const failed = $derived(Boolean(bootError) || session.status === 'error' || session.fatalError);
+  const answerViews = $derived(
+    session.answers
+      .map((answer) => ({
+        replyId: answer.replyId,
+        view: answer.text
+          ? buildVoiceAnswerView(answer.text, answer.sentences, answer.activeSentenceId, {
+              streaming: !answer.complete
+            })
+          : null
+      }))
+      .filter((item) => item.view !== null && item.view.sections.length > 0)
+  );
   const canPress = $derived(!failed && !booting && session.connected);
   const userSpeaking = $derived(
     !failed &&
@@ -320,6 +338,64 @@
       {/if}
       {#if sublabel}
         <p class="mt-1 text-xs text-muted-foreground">{sublabel}</p>
+      {/if}
+
+      {#each answerViews as item (item.replyId)}
+        {#if item.view}
+          <section
+            class="scroll-thin mt-4 max-h-64 w-full overflow-auto rounded-xl border bg-background/70 px-4 py-3 text-left text-sm shadow-sm backdrop-blur"
+            aria-label="Written answer"
+          >
+            {#each item.view.sections as section (section.section)}
+              <div
+                class={cn(
+                  'whitespace-pre-wrap leading-relaxed',
+                  section.section === 'gist'
+                    ? 'font-medium text-foreground'
+                    : 'mt-2 text-muted-foreground'
+                )}
+              >
+                {#each section.pieces as piece, index (index)}
+                  {#if piece.sentenceId !== null}
+                    <span
+                      role="button"
+                      tabindex="0"
+                      data-sentence-id={piece.sentenceId}
+                      class={cn(
+                        'cursor-pointer rounded hover:bg-muted/60',
+                        piece.active && 'bg-primary/15 px-0.5 font-medium text-foreground'
+                      )}
+                      onclick={() => tapPiece(item.replyId, piece.sentenceId)}
+                      onkeydown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          tapPiece(item.replyId, piece.sentenceId);
+                        }
+                      }}
+                    >{piece.text}</span>
+                  {:else}
+                    <span>{piece.text}</span>
+                  {/if}
+                {/each}
+              </div>
+            {/each}
+          </section>
+        {/if}
+      {/each}
+
+      {#if session.continuationAvailable || agentSpeaking}
+        <div class="mt-3 flex items-center justify-center gap-2">
+          {#if agentSpeaking && !session.paused}
+            <Button variant="outline" size="sm" onclick={() => session.pausePlayback()}>
+              Pause
+            </Button>
+          {/if}
+          {#if session.continuationAvailable}
+            <Button variant="outline" size="sm" onclick={() => session.continuePlayback()}>
+              Continue
+            </Button>
+          {/if}
+        </div>
       {/if}
 
       <button

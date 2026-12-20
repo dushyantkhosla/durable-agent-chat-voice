@@ -87,6 +87,24 @@ def test_extract_messages_skips_thinking_tools_and_system() -> None:
     ]
 
 
+def test_extract_messages_includes_passive_voice_continuation_entry() -> None:
+    entries = [
+        user_entry(1, "Explain."),
+        assistant_entry(2, "Gist\n[[voice-detail]]\nDetail."),
+        {
+            "id": 3,
+            "kind": "app.voice-continuation",
+            "data": {"text": "go on", "timestamp": 123456},
+        },
+    ]
+    messages = extract_messages(view(entries))
+    assert [(m.id, m.role, m.text, m.timestamp) for m in messages] == [
+        ("1", "user", "Explain.", 1001),
+        ("2", "assistant", "Gist\n[[voice-detail]]\nDetail.", 1002),
+        ("3", "user", "go on", 123456),
+    ]
+
+
 def test_reducer_streams_deltas_and_reconciles_final_entry() -> None:
     reducer = ConversationViewReducer()
     entries = [user_entry(1, "Hi")]
@@ -138,6 +156,33 @@ def test_reducer_streams_deltas_and_reconciles_final_entry() -> None:
     assert isinstance(run_end, RunEnded)
     assert run_end.run_key == "task-41"
     assert run_end.final_text == "Hello there!"
+
+
+def test_reducer_speaks_committed_answer_when_no_live_text_was_seen() -> None:
+    reducer = ConversationViewReducer()
+    entries = [user_entry(1, "Hi")]
+    reducer.apply(view(entries))
+    started = reducer.apply(view(entries, run=RUN))
+    assert isinstance(started[0], RunStarted)
+    assert not any(isinstance(e, GenerationStarted) for e in started)
+    assert not any(isinstance(e, TextDelta) for e in started)
+
+    final_entries = [user_entry(1, "Hi"), assistant_entry(5, "Six.")]
+    ended = reducer.apply(view(final_entries))
+    assert [type(e) for e in ended] == [
+        GenerationStarted,
+        TextDelta,
+        AgentSnapshot,
+        RunEnded,
+    ]
+    assert isinstance(ended[0], GenerationStarted)
+    assert isinstance(ended[1], TextDelta)
+    assert ended[1].delta == "Six."
+    assert ended[1].generation == ended[0].generation
+    assert ended[1].run_key == "task-41"
+    run_end = ended[3]
+    assert isinstance(run_end, RunEnded)
+    assert run_end.final_text == "Six."
 
 
 def test_new_generation_within_same_run_starts_from_zero() -> None:

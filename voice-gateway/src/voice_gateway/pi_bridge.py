@@ -29,6 +29,10 @@ from .config import Settings
 
 log = logging.getLogger(__name__)
 
+# Display-only Pi Durable entry kind for spoken playback continuations. It has
+# no model message, so it is shown in the transcript and never reaches the model.
+VOICE_CONTINUATION_KIND = "app.voice-continuation"
+
 
 class PiDurableError(RuntimeError):
     def __init__(self, message: str, *, status: int | None = None) -> None:
@@ -131,6 +135,7 @@ class AgentBridge(Protocol):
         request_id: str | None = None,
     ) -> SubmitResult: ...
     async def abort(self, conversation_id: int) -> None: ...
+    async def record_user_turn(self, conversation_id: int, text: str) -> ChatMessage: ...
     def subscribe(self, conversation_id: int) -> AgentSubscription: ...
 
 
@@ -160,6 +165,20 @@ def _message_timestamp(message: dict[str, Any]) -> int:
 
 
 def _entry_to_chat(entry: dict[str, Any]) -> ChatMessage | None:
+    if entry.get("kind") == VOICE_CONTINUATION_KIND:
+        data = entry.get("data")
+        if not isinstance(data, dict):
+            return None
+        text = data.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return None
+        timestamp = data.get("timestamp")
+        return ChatMessage(
+            id=str(entry.get("id", "")),
+            role="user",
+            text=text,
+            timestamp=int(timestamp) if isinstance(timestamp, (int, float)) else 0,
+        )
     model = entry.get("model")
     if not isinstance(model, list) or not model:
         return None
@@ -289,10 +308,10 @@ class ConversationViewReducer:
 
             previous = self.state.run_key
             final_text = self._final_text_for(previous, messages)
-            # Reconcile a final token that arrived only in the committed entry.
-            # Never do this on a reconnect baseline or if there was no live text
-            # for this run (nothing was being spoken).
-            if not baseline and previous_live_text:
+            # Reconcile a final token that arrived only in the committed entry,
+            # including a fast answer that committed with no live text at all.
+            # Never do this on a reconnect baseline.
+            if not baseline:
                 new_assistant = [
                     message
                     for message in messages
@@ -301,11 +320,17 @@ class ConversationViewReducer:
                 if new_assistant:
                     committed = new_assistant[-1].text
                     if committed.startswith(previous_live_text) and len(committed) > len(previous_live_text):
+                        generation = self.state.generation_key
+                        if generation is None:
+                            generation = f"{previous}:committed"
+                            events.append(
+                                GenerationStarted(run_key=previous, generation=generation)
+                            )
                         events.append(
                             TextDelta(
                                 run_key=previous,
                                 delta=committed[len(previous_live_text) :],
-                                generation=self.state.generation_key or "",
+                                generation=generation,
                             )
                         )
                         final_text = committed
@@ -706,6 +731,21 @@ class PiDurableBridge:
 
     async def abort(self, conversation_id: int) -> None:
         await self._request("POST", f"/api/conversations/{conversation_id}/abort")
+
+    async def record_user_turn(self, conversation_id: int, text: str) -> ChatMessage:
+        payload = await self._request(
+            "POST",
+            f"/api/conversations/{conversation_id}/voice-continuation",
+            json_body={"text": text},
+        )
+        entry_id = ""
+        timestamp = 0
+        if isinstance(payload, dict):
+            entry_id = str(payload.get("id") or payload.get("entryId") or "")
+            raw_ts = payload.get("timestamp")
+            if isinstance(raw_ts, (int, float)):
+                timestamp = int(raw_ts)
+        return ChatMessage(id=entry_id, role="user", text=text, timestamp=timestamp)
 
     def subscribe(self, conversation_id: int) -> PiDurableSubscription:
         return PiDurableSubscription(self, conversation_id)

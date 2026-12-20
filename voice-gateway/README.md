@@ -37,10 +37,13 @@ for gateway-only development and the `--mock-agent` loop (see below).
   Markdown/URLs/paths/raw JSON are summarized or removed, and sentences are synthesized as they complete.
 - **Slow-tool cue:** one “Working on that…” per voice turn after a configurable no-text delay.
 - **Spoken reply contract:** voice-originated transcripts are submitted with a leading `[voice] ` tag (hidden
-  in the Chat transcript) so `workspace/soul.md`'s **Voice turns** rules make the agent answer in 1–3 short
-  plain-spoken sentences and offer to go on rather than recite a long text reply. A generous per-turn
-  `MAX_SPOKEN_WORDS` ceiling is the gateway's backstop: past it, further prose stays in the transcript and
-  one fallback offer (“Want me to go on?”) is spoken.
+  in the Chat transcript) so `workspace/soul.md`'s **Voice turns** rules make the agent answer with a
+  **Spoken gist**, a `[[voice-detail]]` boundary line, and a **Written answer detail** section. The gateway
+  speaks only the plain-prose gist, hides the marker, keeps the detail silent in the transcript for the
+  voice screen, and can resume stored detail from a Continuation point when asked to go on (“go on”, the
+  Continue control, or a sentence tap) without a new model turn. A generous per-turn `MAX_SPOKEN_WORDS`
+  ceiling is the gateway's backstop: past it, further prose stays silent and one fallback offer
+  (“Want me to go on?”) is spoken.
 - **Integrated voice UI:** the Pi Durable PWA's `/voice` route: a minimal centered animated waveform driven
   by real mic level and TTS playback level (distinct user/assistant styles), push-to-talk only (mic open
   only while the talk button or Space is held), a single **What I've learnt about you** hot-memory button,

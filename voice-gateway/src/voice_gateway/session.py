@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -37,15 +38,25 @@ from .pi_bridge import (
     TextDelta,
 )
 from . import speech_ownership as ownership
-from .protocol import MAX_MESSAGE_CHARS, PcmFramer, segment_pcm
+from .protocol import MAX_MESSAGE_CHARS, AudioKind, PcmFramer, segment_pcm
+from .spoken_reply import (
+    ContinuationPoint,
+    SpokenReplyStream,
+    SpokenSentence,
+    WrittenAnswerPlayback,
+    is_continuation_phrase,
+    is_stop_phrase,
+    segment_written_answer,
+)
 from .stt import STTEngine
-from .text_sanitizer import SpeechTextChunker, count_spoken_words
+from .text_sanitizer import count_spoken_words
 from .tts import TTSEngine
 
 log = logging.getLogger(__name__)
 
 
 GREETING_TEXT = "Hi, I'm your personal assistant. How can I help you?"
+RUN_FAILED_SPEECH = "Sorry, something went wrong before I could finish."
 # Voice-originated turns are marked so the agent can switch to spoken-style
 # replies (see workspace/soul.md "Voice turns"). Chat rendering hides this tag.
 VOICE_TURN_PREFIX = "[voice] "
@@ -68,8 +79,9 @@ class SessionTransport(Protocol):
 class _TTSJob:
     id: int
     text: str
-    kind: Literal["answer", "cue", "greeting", "offer"]
+    kind: AudioKind
     generation: int
+    sentence_id: int | None = None
 
 
 @dataclass
@@ -77,6 +89,13 @@ class _SessionCounters:
     utterance: int = 0
     job: int = 0
     segment: int = 0
+
+
+@dataclass
+class _AnswerRecord:
+    reply_id: str
+    raw_text: str
+    sentences: list[SpokenSentence]
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +147,37 @@ class VoiceSession:
         self.remote_partial = ""
         self._last_transcript_signature: tuple[Any, ...] | None = None
         self._last_state = ""
-        self.chunker = SpeechTextChunker(max_chunk_chars=settings.max_chunk_chars)
+        self.spoken_reply = SpokenReplyStream(max_chunk_chars=settings.max_chunk_chars)
+        self.continuation_point: ContinuationPoint | None = None
+        # Raw Written answer for the current/latest spoken reply; survives
+        # chunker resets so a continuation can replay stored sentences.
+        self.answer_text = ""
+        self.resume_playback: WrittenAnswerPlayback | None = None
+        self.continuation_playback_active = False
+        self._deferred_onset = False
+        # Authoritative Written answer sentence map for the current reply and
+        # the sentence currently sounding (driven by browser playback progress).
+        self.reply_id: str | None = None
+        self.reply_sentences: list[SpokenSentence] = []
+        self._stream_sentence_count = 0
+        self._next_sentence_id = 0
+        self.active_sentence_id: int | None = None
+        self.last_completed_sentence_id: int | None = None
+        # Every Written answer in this session (live and stored) keyed by reply
+        # id, so tapping an older answer can reactivate it. Only the active
+        # answer is voice-resumable and owns the Continuation point.
+        self.answers: dict[str, _AnswerRecord] = {}
+        self.active_answer_id: str | None = None
+        self.playback_paused = False
+        self._resume_run_start_sentence_id: int | None = None
+        self._resume_run_complete_enqueued = False
+        # True after the user taps an older answer while a newer live run is
+        # still streaming: the live answer keeps being stored, not spoken.
+        self._live_answer_muted = False
+        # Default idle playback state is implicit on connect/sync; only changes
+        # are sent as playback_state frames.
+        self._last_playback_state: tuple[Any, ...] | None = (None, False, False)
+        self._registered_message_ids: set[str] = set()
 
         # Audio output epochs and pipeline bookkeeping.
         self.generation = 0
@@ -296,6 +345,239 @@ class VoiceSession:
             }
         )
 
+    # -- answer registry and playback state --------------------------------
+
+    def _active_sentences(self) -> list[SpokenSentence]:
+        record = self.answers.get(self.active_answer_id or "")
+        if record is not None:
+            return record.sentences
+        if self.reply_id is not None and self.active_answer_id == self.reply_id:
+            return self.reply_sentences
+        return []
+
+    def _answer_is_live(self, reply_id: str | None) -> bool:
+        return (
+            reply_id is not None
+            and reply_id == self.reply_id
+            and self.controller.owned_run_key is not None
+        )
+
+    def _sync_live_answer_record(self) -> None:
+        if not self.reply_id:
+            return
+        if not self.answer_text and not self.reply_sentences:
+            return
+        self.answers[self.reply_id] = _AnswerRecord(
+            reply_id=self.reply_id,
+            raw_text=self.answer_text,
+            sentences=list(self.reply_sentences),
+        )
+
+    def _register_stored_answers(self) -> list[str]:
+        changed: list[str] = []
+        for message in self.messages:
+            if message.role != "assistant" or not message.text:
+                continue
+            record = self.answers.get(message.id)
+            if record is not None and record.raw_text == message.text:
+                self._registered_message_ids.add(message.id)
+                continue
+            if message.id in self._registered_message_ids and record is None:
+                continue
+            sentences = segment_written_answer(
+                message.text, max_chunk_chars=self.settings.max_chunk_chars
+            )
+            self.answers[message.id] = _AnswerRecord(
+                reply_id=message.id,
+                raw_text=message.text,
+                sentences=sentences,
+            )
+            self._registered_message_ids.add(message.id)
+            changed.append(message.id)
+        return changed
+
+    async def _publish_stored_answers(self) -> None:
+        changed = self._register_stored_answers()
+        for reply_id in changed:
+            if reply_id == self.reply_id and self._answer_is_live(reply_id):
+                continue
+            record = self.answers.get(reply_id)
+            if record is None or not record.sentences:
+                continue
+            if any(
+                other.reply_id != reply_id
+                and other.reply_id not in self._registered_message_ids
+                and other.raw_text == record.raw_text
+                for other in self.answers.values()
+            ):
+                # The live answer already published these sentence spans under
+                # its run key; keep that identity for the active session.
+                continue
+            await self._send_reply_sentences_for(
+                reply_id, record.sentences, complete=True
+            )
+
+    async def _send_reply_sentences_for(
+        self,
+        reply_id: str,
+        sentences: list[SpokenSentence],
+        *,
+        complete: bool,
+    ) -> None:
+        await self._send_json(
+            {
+                "type": "reply_sentences",
+                "reply_id": reply_id,
+                "sentences": [
+                    {
+                        "id": sentence.id,
+                        "raw_start": sentence.raw_start,
+                        "raw_end": sentence.raw_end,
+                        "section": sentence.section,
+                    }
+                    for sentence in sentences
+                ],
+                "complete": complete,
+            }
+        )
+
+    def _resolve_answer(self, reply_id: str) -> _AnswerRecord | None:
+        if not reply_id:
+            return None
+        record = self.answers.get(reply_id)
+        if record is not None and record.raw_text:
+            return record
+        if reply_id == self.reply_id and self.answer_text:
+            self._sync_live_answer_record()
+            return self.answers.get(reply_id)
+        for message in self.messages:
+            if message.role == "assistant" and message.id == reply_id and message.text:
+                sentences = segment_written_answer(
+                    message.text, max_chunk_chars=self.settings.max_chunk_chars
+                )
+                record = _AnswerRecord(
+                    reply_id=reply_id, raw_text=message.text, sentences=sentences
+                )
+                self.answers[reply_id] = record
+                self._registered_message_ids.add(reply_id)
+                return record
+        return None
+
+    def _activate_answer(self, reply_id: str) -> None:
+        """Make ``reply_id`` the active resumable answer and replace the point."""
+        if self.active_answer_id == reply_id:
+            return
+        self._sync_live_answer_record()
+        self.active_answer_id = reply_id
+        self.continuation_point = None
+        self.playback_paused = False
+        self._finish_resume_run()
+        self.active_sentence_id = None
+        self.last_completed_sentence_id = None
+        self._resume_run_start_sentence_id = None
+        self._resume_run_complete_enqueued = False
+
+    async def _emit_playback_state(self) -> None:
+        payload = {
+            "type": "playback_state",
+            "active_reply_id": self.active_answer_id,
+            "continuation_available": self.continuation_point is not None,
+            "paused": self.playback_paused,
+        }
+        signature = (
+            payload["active_reply_id"],
+            payload["continuation_available"],
+            payload["paused"],
+        )
+        if signature == self._last_playback_state:
+            return
+        self._last_playback_state = signature
+        await self._send_json(payload)
+
+    def _prime_resume_run_acks(self, sentences: list[SpokenSentence], offset: int) -> None:
+        index = next(
+            (
+                i
+                for i, sentence in enumerate(sentences)
+                if sentence.raw_end > offset
+            ),
+            None,
+        )
+        if index is None:
+            self._resume_run_start_sentence_id = None
+            self.last_completed_sentence_id = None
+        else:
+            self._resume_run_start_sentence_id = sentences[index].id
+            self.last_completed_sentence_id = (
+                sentences[index - 1].id if index > 0 else None
+            )
+        self.active_sentence_id = None
+
+    def _next_unspoken_sentence(self) -> tuple[SpokenSentence | None, bool]:
+        """Return (resume sentence, whether to override the existing point)."""
+        sentences = self._active_sentences()
+        if not sentences:
+            return None, False
+        if self.active_sentence_id is not None:
+            for sentence in sentences:
+                if sentence.id == self.active_sentence_id:
+                    return sentence, True
+        if self.last_completed_sentence_id is not None:
+            index = next(
+                (
+                    i
+                    for i, sentence in enumerate(sentences)
+                    if sentence.id == self.last_completed_sentence_id
+                ),
+                None,
+            )
+            if index is not None:
+                return (
+                    sentences[index + 1] if index + 1 < len(sentences) else None,
+                    True,
+                )
+        if self._resume_run_start_sentence_id is not None:
+            for sentence in sentences:
+                if sentence.id >= self._resume_run_start_sentence_id:
+                    return sentence, True
+            return None, True
+        if self.continuation_point is not None:
+            return None, False
+        return None, False
+
+    def _pin_point_to_unspoken(self) -> None:
+        target, override = self._next_unspoken_sentence()
+        if not override:
+            return
+        if target is None:
+            self.continuation_point = None
+        else:
+            self.continuation_point = ContinuationPoint(
+                offset=target.raw_start, section=target.section
+            )
+
+    def _advance_point_after_completed(self, sentence_id: int) -> None:
+        sentences = self._active_sentences()
+        index = next(
+            (i for i, sentence in enumerate(sentences) if sentence.id == sentence_id),
+            None,
+        )
+        if index is None:
+            return
+        if index + 1 < len(sentences):
+            following = sentences[index + 1]
+            self.continuation_point = ContinuationPoint(
+                offset=following.raw_start, section=following.section
+            )
+            return
+        completed = sentences[index]
+        if self._answer_is_live(self.active_answer_id):
+            self.continuation_point = ContinuationPoint(
+                offset=completed.raw_end, section=completed.section
+            )
+        else:
+            self.continuation_point = None
+
     # -- agent event consumer ---------------------------------------------
 
     async def _agent_loop(self) -> None:
@@ -361,6 +643,8 @@ class VoiceSession:
             )
             self.ready.set()
             await self._emit_state()
+            await self._publish_stored_answers()
+            await self._emit_playback_state()
             return
 
         if event.active:
@@ -378,6 +662,7 @@ class VoiceSession:
             self.remote_partial = ""
             await self._send_transcript(active=False, phase="idle", partial="", force=True)
         await self._emit_state()
+        await self._publish_stored_answers()
 
     async def _on_run_started(self, event: RunStarted) -> None:
         self.remote_phase = "thinking"
@@ -415,52 +700,452 @@ class VoiceSession:
         )
         if "speak" not in actions:
             return
-        chunks = self.chunker.feed(event.delta)
-        if chunks:
+        if self.reply_id != event.run_key:
+            self.reply_id = event.run_key
+        sentences = self.spoken_reply.feed(event.delta)
+        self.answer_text = self.spoken_reply.raw_text
+        collected = self._collect_reply_sentences()
+        self._sync_live_answer_record()
+        if collected:
+            await self._send_reply_sentences(complete=False)
+        if self._live_answer_muted:
+            return
+        if self.playback_paused:
+            self._sync_detail_continuation()
+            await self._emit_playback_state()
+            return
+        if self.resume_playback is not None:
+            resumed = self.resume_playback.feed_delta(event.delta)
+            if resumed:
+                self._drop_pending_cues()
+                self._speak_resumed_chunks(resumed, finished=False)
+                await self._emit_state()
+            await self._emit_playback_state()
+            return
+        if sentences:
+            await self._flush_old_answer_playback_for_new_answer()
             self._drop_pending_cues()
-            self._speak_answer_chunks(chunks)
+            self._speak_answer_chunks(sentences)
             await self._emit_state()
+        self._sync_detail_continuation()
+        await self._emit_playback_state()
 
     async def _flush_chunker_to_tts(self) -> None:
-        chunks = self.chunker.flush()
-        self.chunker = SpeechTextChunker(max_chunk_chars=self.settings.max_chunk_chars)
-        if chunks:
-            self._speak_answer_chunks(chunks)
+        sentences = self.spoken_reply.flush()
+        self._collect_reply_sentences()
+        self._sync_live_answer_record()
+        if self.reply_id is not None:
+            await self._send_reply_sentences(complete=True)
+        muted = self._live_answer_muted
+        if (
+            sentences
+            and self.resume_playback is None
+            and not self.playback_paused
+            and not muted
+        ):
+            await self._flush_old_answer_playback_for_new_answer()
+            self._speak_answer_chunks(sentences)
+        if self.resume_playback is None and not muted:
+            self._sync_detail_continuation()
+        self._reset_chunker()
+        if sentences:
             await self._emit_state()
+        await self._emit_playback_state()
 
-    def _speak_answer_chunks(self, chunks: list[str]) -> None:
+    def _collect_reply_sentences(self) -> bool:
+        """Copy newly segmented sentences from the stream into the reply map."""
+        total = len(self.spoken_reply.sentences)
+        if total <= self._stream_sentence_count:
+            return False
+        new = self.spoken_reply.sentences[self._stream_sentence_count :]
+        self.reply_sentences.extend(new)
+        self._stream_sentence_count = total
+        if new:
+            self._next_sentence_id = max(self._next_sentence_id, max(s.id for s in new) + 1)
+        return True
+
+    async def _send_reply_sentences(self, *, complete: bool) -> None:
+        await self._send_reply_sentences_for(
+            self.reply_id or "", self.reply_sentences, complete=complete
+        )
+
+    def _sync_detail_continuation(self) -> None:
+        offset = self.spoken_reply.detail_continuation_offset
+        if offset is not None and self.continuation_point is None:
+            self.continuation_point = ContinuationPoint(offset=offset, section="detail")
+
+    def _consume_speech_budget(
+        self,
+        chunk: SpokenSentence,
+        *,
+        budget: int,
+        override_point: bool,
+    ) -> bool:
+        """Account one chunk against the per-turn spoken-word ceiling.
+
+        Returns True when the chunk must stay silent: the ceiling was already
+        reached, or this chunk crosses it (pinning the Continuation point and
+        queueing one short offer question so the user can ask to go on).
+        """
+        if budget <= 0:
+            return False
+        if self.speech_budget_capped:
+            return True
+        words = count_spoken_words(chunk.text)
+        if words and self.spoken_answer_words > 0 and self.spoken_answer_words + words > budget:
+            self.speech_budget_capped = True
+            if override_point or self.continuation_point is None:
+                self.continuation_point = ContinuationPoint(
+                    offset=chunk.raw_start,
+                    section=chunk.section,
+                )
+            offer = self.settings.speech_budget_offer_text.strip()
+            if offer:
+                self._enqueue_tts(offer, "offer")
+            return True
+        self.spoken_answer_words += words
+        return False
+
+    def _speak_answer_chunks(self, chunks: list[SpokenSentence]) -> None:
         """Queue answer chunks under the per-turn spoken-word ceiling.
 
         Once the ceiling is crossed, remaining prose stays silent (it is still in
-        the shared transcript) and one short offer question is queued instead, so
+        the shared transcript), the Continuation point is pinned at the next
+        unspoken sentence, and one short offer question is queued instead, so
         the user can ask the agent to go on.
         """
         budget = self.settings.max_spoken_words
         for chunk in chunks:
-            if budget > 0:
-                if self.speech_budget_capped:
-                    continue
-                words = count_spoken_words(chunk)
-                if words and self.spoken_answer_words > 0 and self.spoken_answer_words + words > budget:
-                    self.speech_budget_capped = True
-                    offer = self.settings.speech_budget_offer_text.strip()
-                    if offer:
-                        self._enqueue_tts(offer, "offer")
-                    continue
-                self.spoken_answer_words += words
-            self._enqueue_tts(chunk, "answer")
+            if self._consume_speech_budget(
+                chunk, budget=budget, override_point=False
+            ):
+                continue
+            if self.reply_id is not None:
+                self._activate_answer(self.reply_id)
+                if self._resume_run_start_sentence_id is None:
+                    self._resume_run_start_sentence_id = chunk.id
+                    self.last_completed_sentence_id = None
+                    self.active_sentence_id = None
+            self._enqueue_tts(chunk.text, "answer", sentence_id=chunk.id)
+
+    async def _flush_old_answer_playback_for_new_answer(self) -> None:
+        """Stop an active continuation of an older answer before a new reply speaks."""
+        if (
+            self.reply_id is not None
+            and self.active_answer_id is not None
+            and self.active_answer_id != self.reply_id
+            and self.continuation_playback_active
+        ):
+            await self._flush_output("answer", reset_chunker=False)
+
+    def _continuation_available(self) -> bool:
+        return self.continuation_point is not None or self.continuation_playback_active
+
+    def _answer_playback_active(self) -> bool:
+        return (
+            self.output_active
+            and self.active_answer_id is not None
+            and bool(self._active_sentences())
+        )
+
+    def _playback_active(self) -> bool:
+        """True while answer audio is actually queued or sounding.
+
+        A stored Continuation point alone is not active playback: a new run
+        may be generating while the previous answer's point is preserved.
+        """
+        return self.output_active or self._answer_playback_active()
+
+    def _finish_resume_run(self) -> None:
+        self.resume_playback = None
+        self.continuation_playback_active = False
+
+    def _sentence_id_for_resumed_chunk(self, chunk: SpokenSentence) -> int | None:
+        """Map a resumed playback chunk to its stored reply sentence id.
+
+        WrittenAnswerPlayback re-segments the stored Written answer from the
+        continuation point; matching raw spans keeps the voice-screen
+        highlight on the same gateway sentence while resumed text sounds.
+        """
+        sentences = self._active_sentences()
+        for sentence in sentences:
+            if (
+                sentence.section == chunk.section
+                and sentence.raw_start == chunk.raw_start
+                and sentence.raw_end == chunk.raw_end
+            ):
+                return sentence.id
+        for sentence in sentences:
+            if sentence.raw_start < chunk.raw_end and chunk.raw_start < sentence.raw_end:
+                return sentence.id
+        return None
+
+    def _speak_resumed_chunks(
+        self, chunks: list[SpokenSentence], *, finished: bool
+    ) -> None:
+        """Queue resumed Written-answer sentences under a fresh resume-run ceiling.
+
+        Updates the Continuation point to the next unspoken sentence as it
+        goes. On a ceiling cut, pins the point at the first unspoken sentence
+        and queues one offer, ending the resume run; a later continuation starts
+        a fresh resume run from that point.
+        """
+        budget = self.settings.max_spoken_words
+        if chunks:
+            self._drop_pending_cues()
+        if not self.speech_budget_capped:
+            for index, chunk in enumerate(chunks):
+                if self._resume_run_start_sentence_id is None:
+                    sentence_id = self._sentence_id_for_resumed_chunk(chunk)
+                    if sentence_id is not None:
+                        self._resume_run_start_sentence_id = sentence_id
+                if self._consume_speech_budget(
+                    chunk, budget=budget, override_point=True
+                ):
+                    self._finish_resume_run()
+                    return
+                self._enqueue_tts(
+                    chunk.text,
+                    "answer",
+                    sentence_id=self._sentence_id_for_resumed_chunk(chunk),
+                )
+                if index + 1 < len(chunks):
+                    following = chunks[index + 1]
+                    self.continuation_point = ContinuationPoint(
+                        offset=following.raw_start, section=following.section
+                    )
+                elif not finished:
+                    self.continuation_point = ContinuationPoint(
+                        offset=chunk.raw_end, section=chunk.section
+                    )
+        if finished:
+            self.continuation_point = None
+            self.resume_playback = None
+            self._resume_run_complete_enqueued = True
+            if not self.output_active and self.tts_pending == 0:
+                self.continuation_playback_active = False
+
+    def _reconcile_answer_text(self, final_text: str) -> None:
+        if not final_text:
+            return
+        current = self.answer_text
+        if not current:
+            self.answer_text = final_text
+            if self.resume_playback is not None:
+                sentences = self.resume_playback.feed_delta(final_text)
+                if sentences:
+                    self._speak_resumed_chunks(sentences, finished=False)
+            return
+        if final_text == current:
+            return
+        if final_text.startswith(current):
+            suffix = final_text[len(current) :]
+            self.answer_text = final_text
+            if self.resume_playback is not None and suffix:
+                sentences = self.resume_playback.feed_delta(suffix)
+                if sentences:
+                    self._speak_resumed_chunks(sentences, finished=False)
+
+    async def _record_continuation_turn(self, text: str) -> None:
+        recorded: ChatMessage | None = None
+        record = getattr(self.bridge, "record_user_turn", None)
+        if callable(record):
+            try:
+                recorded = await record(self.conversation_id, text)
+            except Exception as exc:
+                log.warning("Could not record continuation turn: %s", exc)
+        if recorded is None:
+            recorded = ChatMessage(
+                id=f"voice-continuation-{uuid.uuid4().hex[:8]}",
+                role="user",
+                text=text,
+                timestamp=int(time.time() * 1000),
+            )
+        if not any(message.id == recorded.id for message in self.messages):
+            self.messages = [*self.messages, recorded]
+        await self._send_transcript(
+            active=self.controller.remote_active,
+            phase=self.remote_phase if self.controller.remote_active else "idle",
+            partial=self.remote_partial if self.controller.remote_active else "",
+            force=True,
+        )
+
+    async def _handle_continuation(self, text: str) -> None:
+        await self._record_continuation_turn(text)
+        await self._resume_from_point()
+
+    async def _handle_continue_control(self) -> None:
+        self._deferred_onset = False
+        await self._resume_from_point()
+
+    async def _resume_from_point(self) -> None:
+        if self.resume_playback is not None or self.continuation_playback_active:
+            # Duplicate/overlapping trigger while this resume run is still active.
+            return
+        point = self.continuation_point
+        if point is None:
+            return
+        if self.active_answer_id is None:
+            if not self.answer_text:
+                self.answer_text = self.spoken_reply.raw_text
+            self._sync_live_answer_record()
+            if self.reply_id is not None:
+                self.active_answer_id = self.reply_id
+        record = self._resolve_answer(self.active_answer_id or "")
+        if record is None or not record.raw_text:
+            return
+        self.spoken_answer_words = 0
+        self.speech_budget_capped = False
+        self.playback_paused = False
+        self._resume_run_complete_enqueued = False
+        self._prime_resume_run_acks(record.sentences, point.offset)
+        playback = WrittenAnswerPlayback(
+            record.raw_text,
+            start=point.offset,
+            section=point.section,
+            max_chunk_chars=self.settings.max_chunk_chars,
+        )
+        self.resume_playback = playback
+        self.continuation_playback_active = True
+        live = self._answer_is_live(self.active_answer_id)
+        sentences = playback.start()
+        if not live:
+            sentences.extend(playback.flush())
+            self._speak_resumed_chunks(sentences, finished=True)
+            self.resume_playback = None
+        elif sentences:
+            self._speak_resumed_chunks(sentences, finished=False)
+        await self._emit_state()
+        await self._emit_playback_state()
+
+    async def _handle_pause_playback(self) -> None:
+        if not self._playback_active():
+            return
+        self._pin_point_to_unspoken()
+        await self._pause_output()
+        await self._emit_playback_state()
+
+    async def _pause_output(self) -> None:
+        """Stop queued/in-flight speech at the current boundary without resetting
+        the answer pipeline, so a paused reply can resume from its point."""
+        self.generation += 1
+        new_generation = self.generation
+        was_active = self.output_active
+        had_active_sentence = self.active_sentence_id is not None
+        self.active_sentence_id = None
+        self.output_active = False
+        self.tts_pending = 0
+        self.tts_queue.clear()
+        self.tts_event.clear()
+        self.browser_drained_generation = None
+        self.inflight_job = None
+        self._finish_resume_run()
+        self.playback_paused = True
+        await self._send_json(
+            {"type": "stop_audio", "generation": new_generation, "reason": "pause"}
+        )
+        if had_active_sentence:
+            await self._send_json(
+                {
+                    "type": "sentence_active",
+                    "reply_id": self.active_answer_id or self.reply_id or "",
+                    "sentence_id": None,
+                }
+            )
+        if was_active:
+            await self._emit_state()
+
+    async def _handle_tap_sentence(self, reply_id: str, sentence_id: int) -> None:
+        record = self._resolve_answer(reply_id)
+        if record is None:
+            return
+        sentence = next(
+            (item for item in record.sentences if item.id == sentence_id), None
+        )
+        if sentence is None:
+            return
+        live = self._answer_is_live(reply_id)
+        live_streaming = self.controller.owned_run_key is not None
+        if (
+            self.output_active
+            or self.tts_pending
+            or self.resume_playback is not None
+            or self.continuation_playback_active
+        ):
+            await self._flush_output(
+                "tap", reset_chunker=not live and not live_streaming
+            )
+        self._sync_live_answer_record()
+        self.active_answer_id = reply_id
+        self._live_answer_muted = live_streaming and not live
+        self.playback_paused = False
+        self.resume_playback = None
+        self.continuation_playback_active = False
+        self.spoken_answer_words = 0
+        self.speech_budget_capped = False
+        self._resume_run_complete_enqueued = False
+        self.continuation_point = ContinuationPoint(
+            offset=sentence.raw_start, section=sentence.section
+        )
+        self._prime_resume_run_acks(record.sentences, sentence.raw_start)
+        playback = WrittenAnswerPlayback(
+            record.raw_text,
+            start=sentence.raw_start,
+            section=sentence.section,
+            max_chunk_chars=self.settings.max_chunk_chars,
+        )
+        chunks = playback.start()
+        if live:
+            self.resume_playback = playback
+            self.continuation_playback_active = True
+            if chunks:
+                self._speak_resumed_chunks(chunks, finished=False)
+        else:
+            chunks.extend(playback.flush())
+            self.continuation_playback_active = True
+            if chunks:
+                self._speak_resumed_chunks(chunks, finished=False)
+            self.resume_playback = None
+            self._resume_run_complete_enqueued = True
+            self.continuation_point = ContinuationPoint(
+                offset=sentence.raw_start, section=sentence.section
+            )
+        await self._emit_state()
+        await self._emit_playback_state()
+
+    async def _resolve_deferred_onset(self) -> None:
+        if not self._deferred_onset:
+            return
+        self._deferred_onset = False
+        actions = self.controller.handle(
+            ownership.SpeechOnset(output_active=self.output_active), now=self._now()
+        )
+        await self._run_ownership_actions(actions, stop_reason="barge_in")
+        await self._emit_state()
 
     async def _on_run_ended(self, event: RunEnded) -> None:
+        owned = event.run_key == self.controller.owned_run_key
+        if owned:
+            self.answer_text = self.spoken_reply.raw_text or self.answer_text
+            self._reconcile_answer_text(event.final_text)
         actions = self.controller.handle(
             ownership.RunEnded(run_key=event.run_key), now=self._now()
         )
         await self._run_ownership_actions(actions, stop_reason="barge_in")
+        if owned and self.resume_playback is not None:
+            sentences = self.resume_playback.flush()
+            self._speak_resumed_chunks(sentences, finished=True)
+        if owned:
+            self._sync_live_answer_record()
         await self._send_json(
             {"type": "assistant_final", "run_key": event.run_key, "text": event.final_text}
         )
         if event.failed:
             await self._send_error("The agent run failed before producing an answer.", recoverable=True)
+            if owned:
+                self._enqueue_tts(RUN_FAILED_SPEECH, "error")
         await self._emit_state()
+        await self._emit_playback_state()
 
     async def _on_bridge_status(self, event: BridgeStatus) -> None:
         await self._send_json({"type": "bridge", "status": event.status, "detail": event.detail})
@@ -506,6 +1191,17 @@ class VoiceSession:
             generation = frame.get("generation")
             if isinstance(generation, int):
                 await self._on_playback_drained(generation)
+        elif kind == "playback_progress":
+            await self._on_playback_progress(frame)
+        elif kind == "continue":
+            await self._handle_continue_control()
+        elif kind == "pause_playback":
+            await self._handle_pause_playback()
+        elif kind == "tap_sentence":
+            reply_id = frame.get("reply_id")
+            sentence_id = frame.get("sentence_id")
+            if isinstance(reply_id, str) and isinstance(sentence_id, int):
+                await self._handle_tap_sentence(reply_id, sentence_id)
 
     # -- capture and VAD ---------------------------------------------------
 
@@ -593,8 +1289,14 @@ class VoiceSession:
         self._counters.utterance += 1
         await self._send_json({"type": "vad", "event": "speech_start"})
 
+        continuation_pending = self._continuation_available() or self._answer_playback_active()
+        if continuation_pending:
+            self._deferred_onset = True
         actions = self.controller.handle(
-            ownership.SpeechOnset(output_active=self.output_active),
+            ownership.SpeechOnset(
+                output_active=self.output_active,
+                continuation_pending=continuation_pending,
+            ),
             now=self._now(),
         )
         await self._run_ownership_actions(actions, stop_reason="barge_in")
@@ -633,6 +1335,7 @@ class VoiceSession:
         text = " ".join(str(transcript).split())
         self.capture_phase = "idle"
         if not text:
+            await self._resolve_deferred_onset()
             await self._send_error("I didn't catch any words. Please try again.", recoverable=True)
             await self._emit_state()
             return
@@ -642,7 +1345,16 @@ class VoiceSession:
         async with self._submit_lock:
             if serial != self._counters.utterance or self.closed:
                 return
-            await self._submit_voice(text, serial)
+            if is_continuation_phrase(text) and self._continuation_available():
+                self._deferred_onset = False
+                await self._handle_continuation(text)
+            elif is_stop_phrase(text) and self._playback_active():
+                self._deferred_onset = False
+                await self._record_continuation_turn(text)
+                await self._handle_pause_playback()
+            else:
+                await self._resolve_deferred_onset()
+                await self._submit_voice(text, serial)
 
     def _start_abort(self) -> None:
         if self._abort_task is not None and not self._abort_task.done():
@@ -756,9 +1468,29 @@ class VoiceSession:
         return asyncio.get_running_loop().time()
 
     def _reset_chunker(self) -> None:
-        self.chunker = SpeechTextChunker(max_chunk_chars=self.settings.max_chunk_chars)
+        self.spoken_reply = SpokenReplyStream(
+            max_chunk_chars=self.settings.max_chunk_chars,
+            id_start=self._next_sentence_id,
+        )
+        self._stream_sentence_count = 0
 
     def _start_owned_turn(self) -> None:
+        # Keep the previous answer and its Continuation point active until the
+        # new answer actually starts speaking; only the live streaming pipeline
+        # resets here.
+        self._sync_live_answer_record()
+        self._finish_resume_run()
+        self.answer_text = ""
+        self.reply_id = None
+        self.reply_sentences = []
+        self._stream_sentence_count = 0
+        self._next_sentence_id = 0
+        self.active_sentence_id = None
+        self.last_completed_sentence_id = None
+        self._resume_run_start_sentence_id = None
+        self._resume_run_complete_enqueued = False
+        self.playback_paused = False
+        self._live_answer_muted = False
         self._reset_chunker()
         self.spoken_answer_words = 0
         self.speech_budget_capped = False
@@ -779,28 +1511,56 @@ class VoiceSession:
                 self.remote_phase = "idle"
                 self.remote_partial = ""
 
-    async def _flush_output(self, reason: str) -> None:
+    async def _flush_output(self, reason: str, *, reset_chunker: bool = True) -> None:
         """Invalidate all queued/in-flight speech and tell the browser to flush."""
+        self._pin_point_to_unspoken()
         self.generation += 1
         new_generation = self.generation
         was_active = self.output_active
+        had_active_sentence = self.active_sentence_id is not None
+        self.active_sentence_id = None
         self.output_active = False
         self.tts_pending = 0
         self.tts_queue.clear()
         self.tts_event.clear()
         self.browser_drained_generation = None
         self.inflight_job = None
-        self._reset_chunker()
+        self._finish_resume_run()
+        self._resume_run_complete_enqueued = False
+        self.playback_paused = False
+        if reset_chunker:
+            self._reset_chunker()
         await self._send_json({"type": "stop_audio", "generation": new_generation, "reason": reason})
+        if had_active_sentence:
+            await self._send_json(
+                {
+                    "type": "sentence_active",
+                    "reply_id": self.active_answer_id or self.reply_id or "",
+                    "sentence_id": None,
+                }
+            )
         if was_active:
             await self._emit_state()
+        await self._emit_playback_state()
 
-    def _enqueue_tts(self, text: str, kind: Literal["answer", "cue", "greeting", "offer"]) -> None:
+    def _enqueue_tts(
+        self,
+        text: str,
+        kind: AudioKind,
+        *,
+        sentence_id: int | None = None,
+    ) -> None:
         text = text.strip()
         if not text:
             return
         self._counters.job += 1
-        job = _TTSJob(id=self._counters.job, text=text, kind=kind, generation=self.generation)
+        job = _TTSJob(
+            id=self._counters.job,
+            text=text,
+            kind=kind,
+            generation=self.generation,
+            sentence_id=sentence_id,
+        )
         self.tts_queue.append(job)
         self.tts_pending += 1
         self.browser_drained_generation = None
@@ -851,7 +1611,9 @@ class VoiceSession:
                     for segment in segment_pcm(pcm, self.tts.sample_rate):
                         if job.generation != self.generation:
                             break
-                        if await self._send_audio_segment(job.generation, job.kind, segment):
+                        if await self._send_audio_segment(
+                            job.generation, job.kind, segment, job.sentence_id
+                        ):
                             sent_any = True
                 if job.generation != self.generation:
                     continue
@@ -866,7 +1628,13 @@ class VoiceSession:
         except Exception:  # pragma: no cover - defensive loop guard
             log.exception("TTS worker stopped unexpectedly")
 
-    async def _send_audio_segment(self, generation: int, kind: str, pcm: bytes) -> bool:
+    async def _send_audio_segment(
+        self,
+        generation: int,
+        kind: str,
+        pcm: bytes,
+        sentence_id: int | None = None,
+    ) -> bool:
         """Send one PCM segment atomically with respect to stop_audio.
 
         The send lock is shared with _send_json. If a barge-in increments the
@@ -880,15 +1648,16 @@ class VoiceSession:
             self._counters.segment += 1
             segment_id = self._counters.segment
             try:
-                await self.transport.send_json(
-                    {
-                        "type": "audio_start",
-                        "generation": generation,
-                        "segment_id": segment_id,
-                        "kind": kind,
-                        "sample_rate": self.tts.sample_rate,
-                    }
-                )
+                audio_start: dict[str, Any] = {
+                    "type": "audio_start",
+                    "generation": generation,
+                    "segment_id": segment_id,
+                    "kind": kind,
+                    "sample_rate": self.tts.sample_rate,
+                }
+                if sentence_id is not None:
+                    audio_start["sentence_id"] = sentence_id
+                await self.transport.send_json(audio_start)
                 # ~100 ms per segment already; send in <=20 ms transport chunks.
                 chunk_size = max(640, int(self.tts.sample_rate * 0.02) * 2)
                 for offset in range(0, len(pcm), chunk_size):
@@ -913,6 +1682,44 @@ class VoiceSession:
             self.output_active = True
             return True
 
+    async def _on_playback_progress(self, frame: dict[str, Any]) -> None:
+        generation = frame.get("generation")
+        if not isinstance(generation, int) or generation != self.generation:
+            return
+        sentence_id = frame.get("sentence_id")
+        state = frame.get("state")
+        sentences = self._active_sentences()
+        if not isinstance(sentence_id, int) or not any(
+            sentence.id == sentence_id for sentence in sentences
+        ):
+            return
+        if state == "started":
+            await self._set_active_sentence(sentence_id)
+            for sentence in sentences:
+                if sentence.id == sentence_id:
+                    self.continuation_point = ContinuationPoint(
+                        offset=sentence.raw_start, section=sentence.section
+                    )
+                    break
+        elif state == "finished":
+            self.last_completed_sentence_id = sentence_id
+            if self.active_sentence_id == sentence_id:
+                await self._set_active_sentence(None)
+            self._advance_point_after_completed(sentence_id)
+        await self._emit_playback_state()
+
+    async def _set_active_sentence(self, sentence_id: int | None) -> None:
+        if sentence_id == self.active_sentence_id:
+            return
+        self.active_sentence_id = sentence_id
+        await self._send_json(
+            {
+                "type": "sentence_active",
+                "reply_id": self.active_answer_id or self.reply_id or "",
+                "sentence_id": sentence_id,
+            }
+        )
+
     async def _on_playback_drained(self, generation: int) -> None:
         if generation != self.generation:
             return
@@ -925,8 +1732,14 @@ class VoiceSession:
         if self.tts_pending == 0 and self.browser_drained_generation == generation:
             if self.output_active:
                 self.output_active = False
+                if self.resume_playback is None:
+                    self.continuation_playback_active = False
+                if self._resume_run_complete_enqueued:
+                    self._resume_run_complete_enqueued = False
+                    self.continuation_point = None
                 self.controller.handle(ownership.OutputFinished(), now=self._now())
                 await self._emit_state()
+                await self._emit_playback_state()
 
     # -- slow-tool cue -----------------------------------------------------
 

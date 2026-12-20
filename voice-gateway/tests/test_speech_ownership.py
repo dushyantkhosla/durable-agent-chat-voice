@@ -314,3 +314,24 @@ def test_non_continuation_run_is_not_claimed_after_owned_run_ends() -> None:
     assert controller.handle(RunStarted(run_key="run-3", continuation=True), now=13.5) == []
     assert controller.handle(GenerationStarted(run_key="run-3", generation="gen-3"), now=14.0) == []
     assert controller.handle(TextDelta(run_key="run-3", generation="gen-3"), now=14.5) == []
+
+
+def test_speech_onset_with_continuation_pending_defers_barge_in_decisions() -> None:
+    controller = SpeechOwnershipController("interrupt")
+    _start_owned(controller, now=10.0)
+
+    assert (
+        controller.handle(
+            SpeechOnset(output_active=True, continuation_pending=True), now=11.0
+        )
+        == []
+    )
+    assert controller.handle(TextDelta(run_key="run-1", generation="gen-1"), now=11.5) == ["speak"]
+
+    # Once the utterance is known not to be a continuation, normal onset
+    # semantics still apply and abort/stop only once.
+    assert controller.handle(SpeechOnset(output_active=True), now=12.0) == [
+        "stop_audio",
+        "abort_remote",
+    ]
+    assert controller.handle(TextDelta(run_key="run-1", generation="gen-1"), now=12.5) == []

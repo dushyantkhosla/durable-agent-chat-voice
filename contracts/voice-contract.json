@@ -18,6 +18,8 @@
     ]
   },
   "message_max_chars": 12000,
+  "voice_detail_marker": "[[voice-detail]]",
+  "audio_start_kinds": ["answer", "cue", "greeting", "offer", "error"],
   "audio": {
     "input_sample_rate": 16000,
     "output_sample_rate": 24000,
@@ -27,11 +29,15 @@
   },
   "wire_frames": {
     "client_to_gateway": [
+      "continue",
       "listen_start",
       "listen_stop",
+      "pause_playback",
       "ping",
       "playback_drained",
+      "playback_progress",
       "say",
+      "tap_sentence",
       "text"
     ],
     "gateway_to_client": [
@@ -43,7 +49,10 @@
       "cue",
       "error",
       "greeting",
+      "playback_state",
       "pong",
+      "reply_sentences",
+      "sentence_active",
       "session",
       "state",
       "stop_audio",
@@ -52,5 +61,6 @@
       "user_transcript",
       "vad"
     ]
-  }
+  },
+  "voice_continuation_entry_kind": "app.voice-continuation"
 }

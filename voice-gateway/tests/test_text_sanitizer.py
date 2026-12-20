@@ -37,6 +37,60 @@ def test_inline_code_paths_urls_and_markdown_are_sanitized() -> None:
     assert "Done!" in spoken
 
 
+def test_error_class_names_in_prose_are_summarized_as_errors() -> None:
+    spoken = sanitize_text("Python stops with a NameError before any data is read.")
+    assert "NameError" not in spoken
+    assert spoken == "Python stops with an error before any data is read."
+    standalone = sanitize_text("Python raises TypeError on malformed input.")
+    assert "TypeError" not in standalone
+    assert standalone == "Python raises error on malformed input."
+
+
+def test_inline_voice_tag_tokens_are_not_spoken() -> None:
+    spoken = sanitize_text("Start [[voice]] then [[voice-detail]] end.")
+    assert "[[" not in spoken
+    assert "voice" not in spoken
+    assert spoken == "Start then end."
+
+
+def test_inline_code_commands_flags_and_multi_word_snippets_are_summarized() -> None:
+    raw = "It is a thin wrapper around `wc -w` and stops on `-e` failures."
+    spoken = sanitize_text(raw)
+    assert "wc -w" not in spoken
+    assert "-e" not in spoken
+    assert spoken == (
+        "It is a thin wrapper around a code reference and stops on a code reference failures."
+    )
+
+
+def test_bare_snake_case_code_identifiers_in_prose_are_not_spoken() -> None:
+    raw = "The script calls load_rows before printing, and c_to_f returns the value."
+    spoken = sanitize_text(raw)
+    assert "load_rows" not in spoken
+    assert "c_to_f" not in spoken
+    assert spoken == "The script calls a code reference before printing, and a code reference returns the value."
+    # Ordinary inline code words are still kept, as before.
+    assert sanitize_text("Use `remember` to keep it.") == "Use remember to keep it."
+
+
+def test_snake_case_inside_urls_and_paths_stays_summarized_as_artifact() -> None:
+    assert (
+        sanitize_text("See https://example.com/load_rows/parse_file for details.")
+        == "See a link for details."
+    )
+    assert (
+        sanitize_text("Saved to /workspace/load_rows/parse_file.py already.")
+        == "Saved to a file already."
+    )
+    assert (
+        sanitize_text("The payload is {\"user_name\": \"Ada\", \"ok\": true}.")
+        == "The payload is that data."
+    )
+    assert (
+        sanitize_text("Open /workspace/ValueError.py now.") == "Open a file now."
+    )
+
+
 def test_raw_json_is_summarized() -> None:
     payload = {"name": "Ada", "city": "Lisbon", "scores": [1.5, 2]}
     assert sanitize_text(json.dumps(payload)) == JSON_PHRASE
@@ -155,6 +209,31 @@ def test_long_sentence_is_bounded_and_prefers_clause_breaks() -> None:
     assert len(pieces) >= 2
     assert all(len(p) <= 60 for p in pieces)
     assert " ".join(pieces) == sanitize_text(raw)
+
+
+def test_chunker_spans_point_into_raw_input() -> None:
+    chunker = SpeechTextChunker()
+    raw = (
+        " First sentence here. Second sentence.\n"
+        "```python\nsecret()\n```\n"
+        "After code."
+    )
+    chunks = []
+    for index in range(0, len(raw), 5):
+        chunks.extend(chunker.feed_spans(raw[index : index + 5]))
+    chunks.extend(chunker.flush_spans())
+    assert [chunk.text for chunk in chunks] == [
+        "First sentence here.",
+        "Second sentence.",
+        CODE_BLOCK_PHRASE,
+        "After code.",
+    ]
+    assert raw[chunks[0].start : chunks[0].end] == "First sentence here."
+    assert raw[chunks[1].start : chunks[1].end] == "Second sentence."
+    assert chunks[2].start == raw.index("```python")
+    assert raw[chunks[3].start : chunks[3].end] == "After code."
+    for chunk in chunks:
+        assert 0 <= chunk.start <= chunk.end <= len(raw)
 
 
 def test_count_spoken_words_ignores_punctuation_only_tokens() -> None:

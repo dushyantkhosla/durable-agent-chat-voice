@@ -6,6 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SESSION_COOKIE, sessionCookieValue } from '../src/lib/server/auth.ts';
 import { MAX_MESSAGE_CHARS, validateMessageContent } from '../src/lib/server/message-limit.ts';
+import { VOICE_CONTINUATION_KIND } from '../src/lib/voice/continuation-entry.ts';
+import { VOICE_DETAIL_MARKER } from '../src/lib/voice-reply.ts';
 
 type GoldenVector = { token: string; digest: string };
 
@@ -16,6 +18,7 @@ type VoiceContract = {
     golden_vectors: GoldenVector[];
   };
   message_max_chars: number;
+  voice_detail_marker: string;
   audio: {
     input_sample_rate: number;
     output_sample_rate: number;
@@ -27,6 +30,7 @@ type VoiceContract = {
     client_to_gateway: string[];
     gateway_to_client: string[];
   };
+  voice_continuation_entry_kind: string;
 };
 
 const contract = JSON.parse(
@@ -71,6 +75,12 @@ describe('voice contract: message character cap', () => {
     const overCap = validateMessageContent('a'.repeat(cap + 1));
     assert.equal(overCap.ok, false);
     if (!overCap.ok) assert.match(overCap.error, new RegExp(String(cap)));
+  });
+});
+
+describe('voice contract: reply marker', () => {
+  it('uses the contract voice detail marker', () => {
+    assert.equal(VOICE_DETAIL_MARKER, contract.voice_detail_marker);
   });
 });
 
@@ -120,6 +130,12 @@ describe('voice contract: browser audio constants', () => {
   });
 });
 
+describe('voice contract: voice continuation entry', () => {
+  it('uses the contract display-only entry kind', () => {
+    assert.equal(VOICE_CONTINUATION_KIND, contract.voice_continuation_entry_kind);
+  });
+});
+
 describe('voice contract: browser wire frames', () => {
   it('sends only contract client-to-gateway frame types', () => {
     const source = readFileSync(
@@ -149,5 +165,18 @@ describe('voice contract: browser wire frames', () => {
     for (const type of handled) {
       assert.ok(allowed.has(type), `browser handles unknown frame type: ${type}`);
     }
+  });
+
+  it('wires live reply text, sentence spans, playback highlight and progress', () => {
+    const source = readFileSync(
+      new URL('../src/lib/voice/voice-session.svelte.ts', import.meta.url),
+      'utf8'
+    );
+    for (const type of ['assistant_delta', 'reply_sentences', 'sentence_active']) {
+      assert.ok(source.includes(`case '${type}':`), `voice session does not handle ${type}`);
+    }
+    assert.match(source, /sendJson\(\{\s*type:\s*'playback_progress'/);
+    const page = readFileSync(new URL('../src/routes/voice/+page.svelte', import.meta.url), 'utf8');
+    assert.ok(page.includes('buildVoiceAnswerView'));
   });
 });

@@ -27,6 +27,7 @@ from .pi_bridge import (
     SubmitResult,
     TextDelta,
 )
+from .spoken_reply import VOICE_DETAIL_MARKER
 
 _STOPWORDS = {
     "a", "an", "and", "are", "about", "am", "as", "at", "be", "but", "by", "can",
@@ -207,6 +208,13 @@ class MockAgentBridge:
         if conversation.active_task and not conversation.active_task.done():
             conversation.active_task.cancel()
 
+    async def record_user_turn(self, conversation_id: int, text: str) -> ChatMessage:
+        """Append a display-only user turn without starting an assistant run."""
+        conversation = self._conversation(conversation_id)
+        message = conversation.add_message("user", text)
+        conversation.broadcast(conversation.snapshot())
+        return message
+
     def subscribe(self, conversation_id: int) -> _MockSubscription:
         return _MockSubscription(self, self._conversation(conversation_id))
 
@@ -356,9 +364,19 @@ class MockAgentBridge:
 
         return found
 
+    @staticmethod
+    def _with_voice_sections(voice: bool, plain: str, gist: str, detail: str) -> str:
+        if not voice:
+            return plain
+        return f"{gist}\n{VOICE_DETAIL_MARKER}\n{detail}"
+
+    def _voice_sections(self, voice: bool, gist: str, detail: str) -> str:
+        return self._with_voice_sections(voice, f"{gist} {detail}".strip(), gist, detail)
+
     def _compose_reply(self, user_text: str) -> tuple[str, list[_Fact], float]:
         text = user_text.strip()
         lower = text.lower()
+        voice = text.startswith("[voice] ")
         new_facts = self._extract_facts(text)
 
         ask_slow = bool(re.search(r"\b(slow(?:ly)?|take your time|simulate (?:a )?tool|think hard)\b", lower))
@@ -367,14 +385,19 @@ class MockAgentBridge:
             name = self._facts.get("profile.name")
             details = "; ".join(fact.spoken().rstrip(".") for fact in new_facts[:3])
             if name and any(f.key == "name" for f in new_facts):
-                reply = f"Nice to meet you, {name.value}. I'll remember that {details}."
+                gist = f"Nice to meet you, {name.value}."
             else:
-                reply = f"Got it. I'll remember that {details}."
-            return reply, new_facts, self.tool_delay
+                gist = "Got it."
+            detail = f"I'll remember that {details}."
+            return self._voice_sections(voice, gist, detail), new_facts, self.tool_delay
 
         if ask_slow:
             return (
-                "I've finished the simulated slow tool. That pause is where the status cue plays.",
+                self._voice_sections(
+                    voice,
+                    "I've finished the simulated slow tool.",
+                    "That pause is where the status cue plays.",
+                ),
                 new_facts,
                 max(self.tool_delay, 2.2),
             )
@@ -389,22 +412,56 @@ class MockAgentBridge:
 
         if re.search(r"\b(my name|who am i)\b", lower):
             name = self._facts.get("profile.name")
-            return (f"Your name is {name.value}." if name else "I don't know your name yet.", [], 0)
+            if name:
+                reply = f"Your name is {name.value}."
+                detail = "I'm using the name you told me in this mock session."
+            else:
+                reply = "I don't know your name yet."
+                detail = "Tell me your name and I'll remember it automatically."
+            return self._with_voice_sections(voice, reply, reply, detail), [], 0
 
         if re.search(r"\b(where do i live|where am i|my location|where i live|where do you think i live)\b", lower):
             location = self._facts.get("profile.location")
-            return (f"You live in {location.value}." if location else "I don't know where you live yet.", [], 0)
+            if location:
+                reply = f"You live in {location.value}."
+                detail = "That location came from this mock session's profile."
+            else:
+                reply = "I don't know where you live yet."
+                detail = "Tell me where you live and I'll remember it automatically."
+            return self._with_voice_sections(voice, reply, reply, detail), [], 0
 
         if "allerg" in lower:
             allergies = [f for f in all_facts if f.category == "allergy"]
             if allergies:
-                return ("You're allergic to " + " and ".join(f.value for f in allergies) + ".", [], 0)
-            return "I don't know of any allergies yet.", [], 0
+                reply = "You're allergic to " + " and ".join(f.value for f in allergies) + "."
+                detail = "I keep that allergy in this mock session's profile."
+            else:
+                reply = "I don't know of any allergies yet."
+                detail = "Tell me about any allergies and I'll remember them automatically."
+            return self._with_voice_sections(voice, reply, reply, detail), [], 0
 
         if re.search(r"\b(what do i like|what do you know about me|what do you remember|about me|my profile|remember about me)\b", lower):
             if not all_facts:
-                return ("I don't know anything about you yet. Tell me something and I'll remember it automatically.", [], 0)
-            return ("Here is what I know about you: " + " ".join(f.text for f in all_facts), [], 0)
+                return (
+                    self._voice_sections(
+                        voice,
+                        "I don't know anything about you yet.",
+                        "Tell me something and I'll remember it automatically.",
+                    ),
+                    [],
+                    0,
+                )
+            plain = "Here is what I know about you: " + " ".join(f.text for f in all_facts)
+            return (
+                self._with_voice_sections(
+                    voice,
+                    plain,
+                    "Here is what I know about you.",
+                    " ".join(f.text for f in all_facts),
+                ),
+                [],
+                0,
+            )
 
         # Generic retrieval: answer with a stored fact when the question shares
         # meaningful words with one of its values (or mentions its category).
@@ -412,25 +469,57 @@ class MockAgentBridge:
         for fact in all_facts:
             value_tokens = set(re.findall(r"[a-z0-9']+", f"{fact.key} {fact.value}".lower()))
             if tokens & value_tokens:
-                return (fact.text + " You mentioned that earlier.", [], 0)
+                return (
+                    self._voice_sections(
+                        voice,
+                        fact.text,
+                        "You mentioned that earlier.",
+                    ),
+                    [],
+                    0,
+                )
 
         if asks_profile:
-            return ("I don't know that about you yet. If you tell me, I'll remember it automatically.", [], 0)
+            return (
+                self._voice_sections(
+                    voice,
+                    "I don't know that about you yet.",
+                    "If you tell me, I'll remember it automatically.",
+                ),
+                [],
+                0,
+            )
 
         if re.fullmatch(r"(hi|hello|hey|good (morning|afternoon|evening))[\s!,.?]*", lower):
-            return ("Hi! You can hold Space to talk to me, type a message, or tell me something about yourself.", [], 0)
+            reply = "Hi! You can hold Space to talk to me, type a message, or tell me something about yourself."
+            return (
+                self._with_voice_sections(
+                    voice,
+                    reply,
+                    reply,
+                    "You can also ask me to remember something about you.",
+                ),
+                [],
+                0,
+            )
 
         if re.search(r"\b(help|what can you do|how does this work)\b", lower):
             return (
-                "In mock mode I stream replies, remember facts about you automatically, and let you interrupt me by talking. "
-                "Try telling me your name, where you live, or something you like. Then ask me about it later.",
+                self._voice_sections(
+                    voice,
+                    "In mock mode I stream replies, remember facts about you automatically, and let you interrupt me by talking.",
+                    "Try telling me your name, where you live, or something you like. Then ask me about it later.",
+                ),
                 [],
                 0,
             )
 
         return (
-            f"I heard you say: {text} In mock mode I mainly demonstrate memory and streaming audio. "
-            "Tell me something about yourself or ask what I remember.",
+            self._voice_sections(
+                voice,
+                f"I heard you say: {text} In mock mode I mainly demonstrate memory and streaming audio.",
+                "Tell me something about yourself or ask what I remember.",
+            ),
             [],
             0,
         )

@@ -6,12 +6,13 @@ import inspect
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from fastapi.testclient import TestClient
 
 from voice_gateway import audio_vad, protocol, stt, tts
 from voice_gateway import server as gateway_server
+from voice_gateway.spoken_reply import VOICE_DETAIL_MARKER
 from voice_gateway.audio_vad import FakeVad
 from voice_gateway.config import Settings
 from voice_gateway.mock_agent import MockAgentBridge
@@ -112,6 +113,17 @@ def test_message_cap_matches_gateway_text_and_say_frames() -> None:
                 assert "too long" in rejected["message"].lower()
 
 
+def test_voice_detail_marker_matches_contract() -> None:
+    assert VOICE_DETAIL_MARKER == CONTRACT["voice_detail_marker"]
+
+
+def test_audio_start_kinds_match_contract() -> None:
+    expected = tuple(CONTRACT["audio_start_kinds"])
+    assert protocol.AUDIO_START_KINDS == expected
+    assert get_args(protocol.AudioKind) == expected
+    assert "error" in expected
+
+
 def test_audio_constants_match_gateway_modules() -> None:
     audio = CONTRACT["audio"]
     assert audio_vad.FRAME_SAMPLES == audio["frame_samples"]
@@ -196,6 +208,12 @@ def test_health_and_config_advertise_contract_audio_values(monkeypatch) -> None:
         assert config["input_frame_ms"] == audio["frame_duration_ms"]
         health = client.get("/api/health").json()
         assert health["sample_rates"] == expected_rates
+
+
+def test_voice_continuation_entry_kind_matches_contract() -> None:
+    from voice_gateway.pi_bridge import VOICE_CONTINUATION_KIND
+
+    assert CONTRACT["voice_continuation_entry_kind"] == VOICE_CONTINUATION_KIND
 
 
 def test_gateway_wire_frame_types_match_contract() -> None:

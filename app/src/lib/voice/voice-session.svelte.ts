@@ -8,6 +8,10 @@
  * level, playback level) and calls connect/retry.
  */
 
+import type { VoiceSentenceSection, VoiceSentenceSpan } from './reply-display.ts';
+
+export { type VoiceSentenceSection, type VoiceSentenceSpan };
+
 export type VoiceStatus =
   | 'idle'
   | 'connecting'
@@ -20,10 +24,20 @@ export type VoiceStatus =
 
 export type CaptureMode = 'ptt' | 'hands-free';
 
+
+export type VoiceAnswer = {
+  replyId: string;
+  text: string;
+  sentences: VoiceSentenceSpan[];
+  activeSentenceId: number | null;
+  complete: boolean;
+};
+
 type PlaybackSegment = {
   generation: number;
   segment_id: number;
   sample_rate: number;
+  sentence_id: number | null;
   chunks: ArrayBuffer[];
 };
 
@@ -50,6 +64,10 @@ export class VoiceSession {
   completedTurns = $state(0);
   greetingText = $state('');
   emptyConversation = $state(true);
+  answers = $state<VoiceAnswer[]>([]);
+  activeReplyId = $state<string | null>(null);
+  continuationAvailable = $state(false);
+  paused = $state(false);
 
   private autoStart = true;
   private destroyed = false;
@@ -82,6 +100,9 @@ export class VoiceSession {
   private openSegment: PlaybackSegment | null = null;
   private epoch = 0;
   private rafId: number | null = null;
+  private sentenceSourceCounts = new Map<number, number>();
+  private sentenceStarted = new Set<number>();
+  private sourceTimers = new Map<AudioBufferSourceNode, number>();
 
   constructor(options: { autoStart?: boolean } = {}) {
     this.autoStart = options.autoStart ?? true;
@@ -100,6 +121,10 @@ export class VoiceSession {
     this.errorMessage = '';
     this.fatalError = false;
     this.greetingText = '';
+    this.answers = [];
+    this.activeReplyId = null;
+    this.continuationAvailable = false;
+    this.paused = false;
     this.startMeterLoop();
     this.openSocket(conversationId, false);
   }
@@ -302,12 +327,24 @@ export class VoiceSession {
         break;
       case 'sync':
         if (this.fatalError) break;
+        this.answers = [];
+        this.activeReplyId = null;
+        this.continuationAvailable = false;
+        this.paused = false;
         if (Array.isArray(frame.messages)) {
           this.emptyConversation = frame.messages.length === 0;
         }
+        this.hydrateAnswers(frame.messages, frame.partial_text);
         if (frame.speaking) this.status = 'speaking';
         else if (frame.active) this.status = frame.phase === 'working' ? 'working' : 'thinking';
         else this.status = 'idle';
+        break;
+      case 'transcript':
+        if (this.fatalError) break;
+        if (Array.isArray(frame.messages)) {
+          this.emptyConversation = frame.messages.length === 0;
+          this.reconcileAnswers(frame.messages, frame.partial_text);
+        }
         break;
       case 'state': {
         if (this.fatalError) break;
@@ -333,12 +370,122 @@ export class VoiceSession {
           this.voiceTurnPending = true;
         }
         break;
-      case 'assistant_final':
+      case 'assistant_delta': {
+        if (typeof frame.delta !== 'string' || !frame.delta) break;
+        const replyId =
+          typeof frame.run_key === 'string' && frame.run_key
+            ? frame.run_key
+            : (this.activeReplyId ?? this.answers[this.answers.length - 1]?.replyId ?? 'live');
+        const existing = this.answers.find((item) => item.replyId === replyId);
+        if (!existing) {
+          this.answers = [
+            ...this.answers,
+            {
+              replyId,
+              text: frame.delta,
+              sentences: [],
+              activeSentenceId: null,
+              complete: false
+            }
+          ];
+        } else {
+          this.answers = this.answers.map((item) =>
+            item.replyId === replyId
+              ? { ...item, text: item.text + frame.delta, complete: false }
+              : item
+          );
+        }
+        break;
+      }
+      case 'assistant_final': {
         if (this.voiceTurnPending) {
           this.voiceTurnPending = false;
           this.completedTurns += 1;
         }
+        const replyId =
+          typeof frame.run_key === 'string'
+            ? frame.run_key
+            : (this.activeReplyId ?? this.answers[this.answers.length - 1]?.replyId ?? '');
+        this.answers = this.answers.map((item) => {
+          if (item.replyId !== replyId) return item;
+          const text =
+            typeof frame.text === 'string' && frame.text ? frame.text : item.text;
+          return { ...item, text, complete: true };
+        });
         break;
+      }
+      case 'reply_sentences': {
+        const sentences: VoiceSentenceSpan[] = [];
+        if (Array.isArray(frame.sentences)) {
+          for (const item of frame.sentences) {
+            if (!item || typeof item !== 'object') continue;
+            const raw = item as Record<string, unknown>;
+            const id = Number(raw.id);
+            const rawStart = Number(raw.raw_start);
+            const rawEnd = Number(raw.raw_end);
+            const section =
+              raw.section === 'detail' ? 'detail' : raw.section === 'gist' ? 'gist' : null;
+            if (
+              !Number.isInteger(id) ||
+              !Number.isInteger(rawStart) ||
+              !Number.isInteger(rawEnd) ||
+              !section
+            ) {
+              continue;
+            }
+            sentences.push({ id, raw_start: rawStart, raw_end: rawEnd, section });
+          }
+        }
+        const replyId = typeof frame.reply_id === 'string' ? frame.reply_id : '';
+        const complete = frame.complete === true;
+        if (!replyId) break;
+        const existing = this.answers.find((item) => item.replyId === replyId);
+        if (!existing) {
+          this.answers = [
+            ...this.answers,
+            {
+              replyId,
+              text: '',
+              sentences,
+              activeSentenceId: null,
+              complete
+            }
+          ];
+        } else {
+          this.answers = this.answers.map((item) =>
+            item.replyId === replyId
+              ? { ...item, sentences, complete: item.complete || complete }
+              : item
+          );
+        }
+        break;
+      }
+      case 'sentence_active': {
+        const sentenceId =
+          typeof frame.sentence_id === 'number' && Number.isInteger(frame.sentence_id)
+            ? frame.sentence_id
+            : null;
+        const replyId = typeof frame.reply_id === 'string' ? frame.reply_id : '';
+        const targetId =
+          replyId || this.activeReplyId || this.answers[this.answers.length - 1]?.replyId || '';
+        this.answers = this.answers.map((item) =>
+          item.replyId === targetId
+            ? { ...item, activeSentenceId: sentenceId }
+            : item.activeSentenceId === null
+              ? item
+              : { ...item, activeSentenceId: null }
+        );
+        break;
+      }
+      case 'playback_state': {
+        this.activeReplyId =
+          typeof frame.active_reply_id === 'string' && frame.active_reply_id
+            ? frame.active_reply_id
+            : null;
+        this.continuationAvailable = frame.continuation_available === true;
+        this.paused = frame.paused === true;
+        break;
+      }
       case 'audio_start':
         this.playbackOnStart(frame);
         break;
@@ -347,6 +494,11 @@ export class VoiceSession {
         break;
       case 'stop_audio':
         this.playbackOnStop(frame);
+        if (this.answers.some((item) => item.activeSentenceId !== null)) {
+          this.answers = this.answers.map((item) =>
+            item.activeSentenceId === null ? item : { ...item, activeSentenceId: null }
+          );
+        }
         if (this.listening) this.status = 'listening';
         else if (this.status === 'speaking') this.status = 'idle';
         break;
@@ -401,6 +553,121 @@ export class VoiceSession {
       this.errorMessage = '';
     }
     return sent;
+  }
+
+  /** Resume playback from the gateway's Continuation point. */
+  continuePlayback(): boolean {
+    if (!this.connected) return false;
+    this.ensurePlaybackCtx();
+    return this.sendJson({ type: 'continue' });
+  }
+
+  /** Pause/stop playback at the last completed sentence, keeping the point. */
+  pausePlayback(): boolean {
+    if (!this.connected) return false;
+    return this.sendJson({ type: 'pause_playback' });
+  }
+
+  /** Speak an answer from a specific gateway sentence and move the point. */
+  tapSentence(replyId: string, sentenceId: number): boolean {
+    if (!this.connected || !replyId || !Number.isInteger(sentenceId)) return false;
+    this.ensurePlaybackCtx();
+    return this.sendJson({ type: 'tap_sentence', reply_id: replyId, sentence_id: sentenceId });
+  }
+
+  private hydrateAnswers(messages: unknown, partial: unknown): void {
+    const next: VoiceAnswer[] = [];
+    if (Array.isArray(messages)) {
+      for (const item of messages) {
+        if (!item || typeof item !== 'object') continue;
+        const message = item as { id?: unknown; role?: unknown; text?: unknown };
+        if (
+          message.role !== 'assistant' ||
+          typeof message.text !== 'string' ||
+          !message.text
+        ) {
+          continue;
+        }
+        const replyId = typeof message.id === 'string' && message.id ? message.id : 'stored';
+        next.push({
+          replyId,
+          text: message.text,
+          sentences: [],
+          activeSentenceId: null,
+          complete: true
+        });
+      }
+    }
+    if (next.length === 0 && typeof partial === 'string' && partial) {
+      next.push({
+        replyId: 'live',
+        text: partial,
+        sentences: [],
+        activeSentenceId: null,
+        complete: false
+      });
+    }
+    this.answers = next;
+  }
+
+  private reconcileAnswers(messages: unknown, partial: unknown): void {
+    if (!Array.isArray(messages)) return;
+    const existing = [...this.answers];
+    const next: VoiceAnswer[] = [];
+    for (const item of messages) {
+      if (!item || typeof item !== 'object') continue;
+      const message = item as { id?: unknown; role?: unknown; text?: unknown };
+      if (
+        message.role !== 'assistant' ||
+        typeof message.text !== 'string' ||
+        !message.text
+      ) {
+        continue;
+      }
+      const text = message.text;
+      const replyId = typeof message.id === 'string' && message.id ? message.id : 'stored';
+      let found = existing.find((answer) => answer.replyId === replyId);
+      if (!found) {
+        found = existing.find(
+          (answer) =>
+            answer.text === text ||
+            (answer.text.length > 0 && text.startsWith(answer.text)) ||
+            (text.length > 0 && answer.text.startsWith(text))
+        );
+      }
+      if (found) {
+        // Keep the existing reply identity (e.g. a live run key) so the
+        // gateway's active-answer frames and tap targets stay aligned.
+        next.push({ ...found, text, complete: true });
+      } else {
+        next.push({
+          replyId,
+          text,
+          sentences: [],
+          activeSentenceId: null,
+          complete: true
+        });
+      }
+    }
+    // Keep any still-live answer not yet committed to the transcript.
+    for (const answer of existing) {
+      if (!answer.complete && !next.some((item) => item.replyId === answer.replyId)) {
+        next.push(answer);
+      }
+    }
+    if (next.length > 0) {
+      this.answers = next;
+    } else if (typeof partial === 'string' && partial && this.answers.length === 0) {
+      this.answers = [
+        {
+          replyId: 'live',
+          text: partial,
+          sentences: [],
+          activeSentenceId: null,
+          complete: false
+        }
+      ];
+    }
   }
 
   private setFatalError(message: string): void {
@@ -747,7 +1014,15 @@ export class VoiceSession {
     this.agentLevel = 0;
   }
 
+  private clearSentenceProgress(): void {
+    for (const timer of this.sourceTimers.values()) window.clearTimeout(timer);
+    this.sourceTimers.clear();
+    this.sentenceSourceCounts.clear();
+    this.sentenceStarted.clear();
+  }
+
   private stopSources(): void {
+    this.clearSentenceProgress();
     for (const source of this.playbackSources) {
       try {
         source.stop();
@@ -769,6 +1044,11 @@ export class VoiceSession {
     this.agentSpeaking = false;
     this.agentLevel = 0;
     this.greetingText = '';
+    if (this.answers.some((item) => item.activeSentenceId !== null)) {
+      this.answers = this.answers.map((item) =>
+        item.activeSentenceId === null ? item : { ...item, activeSentenceId: null }
+      );
+    }
     if (this.playbackCtx) this.nextStartTime = this.playbackCtx.currentTime;
   }
 
@@ -776,10 +1056,13 @@ export class VoiceSession {
     const generation = Number(frame.generation ?? 0);
     if (generation < this.epoch) return;
     this.ensurePlaybackCtx();
+    const sentenceId = frame.sentence_id;
     this.openSegment = {
       generation,
       segment_id: Number(frame.segment_id ?? 0),
       sample_rate: Number(frame.sample_rate ?? 24000),
+      sentence_id:
+        typeof sentenceId === 'number' && Number.isInteger(sentenceId) ? sentenceId : null,
       chunks: []
     };
   }
@@ -828,7 +1111,47 @@ export class VoiceSession {
     this.nextStartTime = startAt + buffer.duration;
     this.playbackSources.add(source);
     this.agentSpeaking = true;
+    const sentenceId = segment.sentence_id;
+    if (sentenceId !== null) {
+      this.sentenceSourceCounts.set(sentenceId, (this.sentenceSourceCounts.get(sentenceId) ?? 0) + 1);
+      const delayMs = Math.max(0, Math.round((startAt - ctx.currentTime) * 1000));
+      const timer = window.setTimeout(() => {
+        this.sourceTimers.delete(source);
+        if (segment.generation < this.epoch) return;
+        if (!this.playbackSources.has(source)) return;
+        if (this.sentenceStarted.has(sentenceId)) return;
+        this.sentenceStarted.add(sentenceId);
+        this.sendJson({
+          type: 'playback_progress',
+          generation: segment.generation,
+          sentence_id: sentenceId,
+          state: 'started'
+        });
+      }, delayMs);
+      this.sourceTimers.set(source, timer);
+    }
     source.onended = () => {
+      const pendingTimer = this.sourceTimers.get(source);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        this.sourceTimers.delete(source);
+      }
+      if (sentenceId !== null) {
+        const remaining = (this.sentenceSourceCounts.get(sentenceId) ?? 0) - 1;
+        if (remaining > 0) {
+          this.sentenceSourceCounts.set(sentenceId, remaining);
+        } else {
+          this.sentenceSourceCounts.delete(sentenceId);
+          if (this.sentenceStarted.delete(sentenceId)) {
+            this.sendJson({
+              type: 'playback_progress',
+              generation: segment.generation,
+              sentence_id: sentenceId,
+              state: 'finished'
+            });
+          }
+        }
+      }
       this.playbackSources.delete(source);
       try {
         source.disconnect();

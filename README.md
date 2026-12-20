@@ -334,8 +334,11 @@ keep working. The Voice screen shows an audio-driven waveguide for whoever is sp
 assistant playback), handles barge-in, and lists hot memory behind the single “What I've learnt about you”
 button. An empty idle conversation shows a few voice-friendly starter chips that submit a spoken-style turn
 and speak the reply. Voice turns are marked `[voice]` (hidden in Chat) so `workspace/soul.md`'s **Voice turns** rules
-make the agent reply in 1–3 short spoken sentences and offer “Want me to go on?” for longer detail; the
-gateway also enforces a generous per-turn spoken-word ceiling as a backstop.
+make the agent reply with a **Spoken gist**, a `[[voice-detail]]` boundary line on its own line, and a
+**Written answer detail** section. The gateway speaks only the plain-prose gist, hides the marker, and keeps
+the detail silent in the stored transcript for the voice screen and for later resumption when the user asks
+to go on (“go on”/“continue”, the Continue control, or tapping a sentence); it also enforces a generous
+per-turn spoken-word ceiling as a backstop, offering “Want me to go on?” when the ceiling is reached.
 
 The speech backend remains a separate `uv`/FastAPI microservice in
 [`voice-gateway/`](./voice-gateway/README.md), with its own Dockerfile and Compose file and no access to the
