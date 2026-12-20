@@ -37,6 +37,16 @@ def test_inline_code_paths_urls_and_markdown_are_sanitized() -> None:
     assert "Done!" in spoken
 
 
+def test_bare_snake_case_code_identifiers_in_prose_are_not_spoken() -> None:
+    raw = "The script calls load_rows before printing, and c_to_f returns the value."
+    spoken = sanitize_text(raw)
+    assert "load_rows" not in spoken
+    assert "c_to_f" not in spoken
+    assert spoken == "The script calls a code reference before printing, and a code reference returns the value."
+    # Ordinary inline code words are still kept, as before.
+    assert sanitize_text("Use `remember` to keep it.") == "Use remember to keep it."
+
+
 def test_raw_json_is_summarized() -> None:
     payload = {"name": "Ada", "city": "Lisbon", "scores": [1.5, 2]}
     assert sanitize_text(json.dumps(payload)) == JSON_PHRASE
