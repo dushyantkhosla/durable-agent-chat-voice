@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SESSION_COOKIE, sessionCookieValue } from '../src/lib/server/auth.ts';
 import { MAX_MESSAGE_CHARS, validateMessageContent } from '../src/lib/server/message-limit.ts';
+import { VOICE_CONTINUATION_KIND } from '../src/lib/voice/continuation-entry.ts';
 
 type GoldenVector = { token: string; digest: string };
 
@@ -27,6 +28,7 @@ type VoiceContract = {
     client_to_gateway: string[];
     gateway_to_client: string[];
   };
+  voice_continuation_entry_kind: string;
 };
 
 const contract = JSON.parse(
@@ -117,6 +119,12 @@ describe('voice contract: browser audio constants', () => {
       Number(match[1])
     );
     assert.deepEqual(frameBuffers, [frameSamples]);
+  });
+});
+
+describe('voice contract: voice continuation entry', () => {
+  it('uses the contract display-only entry kind', () => {
+    assert.equal(VOICE_CONTINUATION_KIND, contract.voice_continuation_entry_kind);
   });
 });
 

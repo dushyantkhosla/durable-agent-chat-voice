@@ -1227,3 +1227,49 @@ async def test_continuation_during_live_detail_streaming_speaks_as_sentences_arr
         assert session.resume_playback is None
     finally:
         await close_session(session, transport, task)
+
+
+async def test_mock_agent_records_spoken_continuation_as_user_turn_without_reply(
+    base_settings: Settings,
+) -> None:
+    bridge = CountingMockBridge(tool_delay=0.0, delta_delay=0.001)
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["What can you do?", "go on"],
+        bridge=bridge,
+    )
+    try:
+        await speak(transport)
+        await wait_until(
+            lambda: bool(transport.json_frames("transcript"))
+            and transport.json_frames("transcript")[-1]["active"] is False
+            and len(transport.json_frames("transcript")[-1]["messages"]) >= 2,
+            timeout=4.0,
+            label="first mock reply",
+        )
+        await asyncio.sleep(0.05)
+        await _drain_audio(session, transport)
+        assert len(bridge.submissions) == 1
+
+        await speak(transport)
+        await wait_until(
+            lambda: any("Try telling me" in call for call in tts.calls),
+            timeout=4.0,
+            label="stored mock detail resumed",
+        )
+        await wait_until(
+            lambda: any(
+                message["role"] == "user" and message["text"] == "go on"
+                for message in transport.json_frames("transcript")[-1]["messages"]
+            ),
+            label="continuation turn recorded in transcript",
+        )
+        await asyncio.sleep(0.05)
+        assert len(bridge.submissions) == 1
+        assert bridge.aborts == []
+        messages = transport.json_frames("transcript")[-1]["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+        assert messages[-1]["text"] == "go on"
+        assert tts.calls.count("Try telling me your name, where you live, or something you like.") == 1
+    finally:
+        await close_session(session, transport, task)

@@ -208,6 +208,13 @@ class MockAgentBridge:
         if conversation.active_task and not conversation.active_task.done():
             conversation.active_task.cancel()
 
+    async def record_user_turn(self, conversation_id: int, text: str) -> ChatMessage:
+        """Append a display-only user turn without starting an assistant run."""
+        conversation = self._conversation(conversation_id)
+        message = conversation.add_message("user", text)
+        conversation.broadcast(conversation.snapshot())
+        return message
+
     def subscribe(self, conversation_id: int) -> _MockSubscription:
         return _MockSubscription(self, self._conversation(conversation_id))
 

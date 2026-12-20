@@ -52,5 +52,6 @@
       "user_transcript",
       "vad"
     ]
-  }
+  },
+  "voice_continuation_entry_kind": "app.voice-continuation"
 }

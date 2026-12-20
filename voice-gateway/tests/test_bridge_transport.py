@@ -42,6 +42,7 @@ class FakePi:
         self.subscribers: set[asyncio.Queue[str | None]] = set()
         self.submissions: list[dict[str, Any]] = []
         self.aborts: list[int] = []
+        self.continuations: list[dict[str, Any]] = []
         self.conversations = [{"id": 1, "title": "Build check", "updatedAt": 123}]
 
     def app(self) -> FastAPI:
@@ -85,6 +86,19 @@ class FakePi:
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
             fake.aborts.append(cid)
             return {"ok": True}
+
+        @app.post("/api/conversations/{cid}/voice-continuation")
+        async def voice_continuation(
+            cid: int, request: Request, authorization: str | None = Header(default=None)
+        ):
+            if not authorized(authorization):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+            body = await request.json()
+            fake.continuations.append({"cid": cid, **body})
+            return JSONResponse(
+                {"id": "9", "entryId": 9, "text": body.get("text"), "timestamp": 777},
+                status_code=202,
+            )
 
         @app.get("/api/conversations/{cid}/stream")
         async def stream(cid: int, authorization: str | None = Header(default=None)):
@@ -338,5 +352,24 @@ async def test_bridge_without_token_gets_clear_error() -> None:
             with pytest.raises(Exception) as exc_info:
                 await bridge.list_conversations()
             assert "unauthorized" in str(exc_info.value).lower()
+        finally:
+            await bridge.close()
+
+
+async def test_bridge_records_voice_continuation_entry() -> None:
+    async with run_fake_pi("http") as (url, _uds, fake):
+        bridge = PiDurableBridge(
+            Settings(pi_durable_url=url, pi_durable_token=TOKEN, pi_durable_timeout=3.0)
+        )
+        await bridge.start()
+        try:
+            message = await bridge.record_user_turn(1, "Go on.")
+            assert fake.continuations == [{"cid": 1, "text": "Go on."}]
+            assert (message.id, message.role, message.text, message.timestamp) == (
+                "9",
+                "user",
+                "Go on.",
+                777,
+            )
         finally:
             await bridge.close()

@@ -87,6 +87,24 @@ def test_extract_messages_skips_thinking_tools_and_system() -> None:
     ]
 
 
+def test_extract_messages_includes_passive_voice_continuation_entry() -> None:
+    entries = [
+        user_entry(1, "Explain."),
+        assistant_entry(2, "Gist\n[[voice-detail]]\nDetail."),
+        {
+            "id": 3,
+            "kind": "app.voice-continuation",
+            "data": {"text": "go on", "timestamp": 123456},
+        },
+    ]
+    messages = extract_messages(view(entries))
+    assert [(m.id, m.role, m.text, m.timestamp) for m in messages] == [
+        ("1", "user", "Explain.", 1001),
+        ("2", "assistant", "Gist\n[[voice-detail]]\nDetail.", 1002),
+        ("3", "user", "go on", 123456),
+    ]
+
+
 def test_reducer_streams_deltas_and_reconciles_final_entry() -> None:
     reducer = ConversationViewReducer()
     entries = [user_entry(1, "Hi")]

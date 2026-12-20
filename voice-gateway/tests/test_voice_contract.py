@@ -198,6 +198,12 @@ def test_health_and_config_advertise_contract_audio_values(monkeypatch) -> None:
         assert health["sample_rates"] == expected_rates
 
 
+def test_voice_continuation_entry_kind_matches_contract() -> None:
+    from voice_gateway.pi_bridge import VOICE_CONTINUATION_KIND
+
+    assert CONTRACT["voice_continuation_entry_kind"] == VOICE_CONTINUATION_KIND
+
+
 def test_gateway_wire_frame_types_match_contract() -> None:
     wire = CONTRACT["wire_frames"]
     source_root = Path(__file__).resolve().parents[1] / "src" / "voice_gateway"

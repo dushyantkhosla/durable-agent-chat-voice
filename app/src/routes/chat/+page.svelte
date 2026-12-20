@@ -39,6 +39,10 @@
   import { Sheet } from '$lib/components/ui/sheet';
   import { Textarea } from '$lib/components/ui/textarea';
   import { cn, formatBytes, formatTime } from '$lib/utils';
+  import {
+    VOICE_CONTINUATION_KIND,
+    voiceContinuationEntryText
+  } from '$lib/voice/continuation-entry';
   import { theme, type ThemePreference } from '$lib/theme.svelte';
   import type {
     ArtifactInfo,
@@ -569,6 +573,15 @@
         <Separator class="flex-1" /> New context <Separator class="flex-1" />
       </div>
     {/if}
+  {:else if entry.kind === VOICE_CONTINUATION_KIND}
+    <div class="flex justify-end gap-2.5">
+      <div class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
+        <div class="whitespace-pre-wrap break-words">{voiceContinuationEntryText(entry)}</div>
+      </div>
+      <div class="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground sm:flex">
+        <User class="h-3.5 w-3.5" />
+      </div>
+    </div>
   {:else if message?.role === 'user'}
     <div class="flex justify-end gap-2.5">
       <div class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
