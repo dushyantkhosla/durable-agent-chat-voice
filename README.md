@@ -60,9 +60,13 @@ Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
 cp .env.example .env
 # Edit .env: set PWA_AUTH_TOKEN and the API key for your MODEL_PROVIDER/MODEL_ID
 # (single root .env configures agent + voice-gateway; agent-net is compose-managed)
-docker compose up -d --build
+docker compose up -d --build   # or the pnpm shortcut: pnpm deploy
 docker compose logs -f agent
 ```
+
+`pnpm dev` / `pnpm deploy` (or `npm run dev` / `npm run deploy`) are thin shortcuts defined in the
+root `package.json`: `dev` runs `./scripts/dev.sh` (below), `deploy` runs `./scripts/deploy.sh`
+(this same compose up, with an `.env` presence check).
 
 When ready, the log prints the local URL:
 
@@ -76,8 +80,8 @@ Open **http://localhost:3000**, enter the `PWA_AUTH_TOKEN` from `.env`, and choo
 the landing page. Both modes share the same selected Pi Durable conversation and hot memory; the first
 conversation is created automatically. Chat (`/chat`) is the text-only PWA with sidebar, transcript,
 memory, and artifacts. Voice (`/voice`) is a minimal push-to-talk voice screen — the microphone is only open
-while you hold the talk button or Space; start the
-[Voice Gateway](#voice-gateway) backend to use it.
+while you hold the talk button or Space; the
+[Voice Gateway](#voice-gateway) service is part of the same compose stack above.
 
 ```bash
 # Stop / start / rebuild
@@ -99,10 +103,10 @@ docker compose logs -f agent
 ### Local development without Docker
 
 For hot-reload work on the PWA, agent, and `/voice` screen without rebuilding images, run the helper
-script from the repo root:
+script from the repo root (this is the default way to run the app locally):
 
 ```bash
-./scripts/dev.sh
+pnpm dev        # equivalent: ./scripts/dev.sh
 ```
 
 It reads `.env` from the repo root, picks the first free port from `5173`, stores dev data in
@@ -133,9 +137,12 @@ Then open http://localhost:5173. For a production-style check: `npm run check &&
 .
 ├── Dockerfile                      # Slim node:22-slim base image, non-root agent, essential CLIs only
 ├── Dockerfile.specialized.example  # Child image example: Python + uv + RenderCV for an HR agent
-├── docker-compose.yml              # web (Caddy :3000) + internal agent on agent-net, bind mounts, data volume
+├── docker-compose.yml              # web (Caddy :3000) + agent + voice-gateway on managed agent-net; one .env
+├── compose.dev.yaml                # Dev override (bind-mounted gateway src, --reload) used by scripts/dev.sh
+├── package.json                    # pnpm/npm shortcuts only: `dev` and `deploy` -> scripts/
+├── scripts/                        # dev.sh (hot-reload stack) and deploy.sh (compose up -d --build)
 ├── Caddyfile                       # Serves the PWA/API and proxies /voice WebSocket upgrades to voice-gateway
-├── voice-gateway/                  # Optional speech microservice: VAD/STT/TTS WebSocket + own Docker/uv project
+├── voice-gateway/                  # Speech microservice (VAD/STT/TTS WebSocket), built as the root compose voice-gateway service; own compose.yaml is standalone/mock only
 ├── .env.example                    # Token, port, agent name, model, API keys
 ├── README.md
 ├── SPECIALIZING.md                 # Step-by-step Career/HR agent specialization guide
@@ -312,7 +319,11 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: applicatio
   docker compose start agent
   ```
   Adjust the volume name if your Compose project name differs (`docker volume ls`).
-- **Reset everything:** `docker compose down -v` removes the SQLite data volume.
+- **Reset everything:** `docker compose down -v` removes the SQLite data volume and the voice-gateway
+  model cache volume (models re-download on next start).
+- **Voice gateway:** logs via `docker compose logs -f voice-gateway`; health is internal-only at
+  `voice-gateway:8000/healthz` (no host port in prod). In dev, the gateway container is
+  `voice-gateway-dev` on loopback `:8001` and is not part of the prod project state.
 - **Artifacts:** files in `/workspace/artifacts` are on the host bind mount and downloadable from the
   Artifacts drawer. They are not stored in SQLite.
 - **Soul/skills:** edits to `soul.md` (read-only mount) and `skills/*/SKILL.md` are picked up on the
