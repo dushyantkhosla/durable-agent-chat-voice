@@ -70,6 +70,21 @@ def test_bare_snake_case_code_identifiers_in_prose_are_not_spoken() -> None:
     assert sanitize_text("Use `remember` to keep it.") == "Use remember to keep it."
 
 
+def test_snake_case_inside_urls_and_paths_stays_summarized_as_artifact() -> None:
+    assert (
+        sanitize_text("See https://example.com/load_rows/parse_file for details.")
+        == "See a link for details."
+    )
+    assert (
+        sanitize_text("Saved to /workspace/load_rows/parse_file.py already.")
+        == "Saved to a file already."
+    )
+    assert (
+        sanitize_text("The payload is {\"user_name\": \"Ada\", \"ok\": true}.")
+        == "The payload is that data."
+    )
+
+
 def test_raw_json_is_summarized() -> None:
     payload = {"name": "Ada", "city": "Lisbon", "scores": [1.5, 2]}
     assert sanitize_text(json.dumps(payload)) == JSON_PHRASE

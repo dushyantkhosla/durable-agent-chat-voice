@@ -201,11 +201,14 @@ def _sanitize_inline(text: str) -> str:
     text = _replace_inline_markdown(text)
     text = _replace_inline_code(text)
     text = _VOICE_TAG_TOKEN_RE.sub(" ", text)
+    # Summarize JSON first and artifacts (URLs, paths, emails, files) before
+    # code-identifier/error-name phrases so an artifact keeps its whole span
+    # instead of being partially rewritten in the middle.
+    text = _replace_json_spans(text)
+    text = _replace_artifacts(text)
     text = _BARE_SNAKE_CASE_RE.sub("a code reference", text)
     text = _ARTICLE_ERROR_NAME_RE.sub("an error", text)
     text = _ERROR_NAME_RE.sub("error", text)
-    text = _replace_json_spans(text)
-    text = _replace_artifacts(text)
     text = text.replace("`", "")
     text = re.sub(r"\*\*|__|~~", "", text)
     text = re.sub(r"(?<!\w)\*(?=\w)|(?<=\w)\*(?!\w)", "", text)
