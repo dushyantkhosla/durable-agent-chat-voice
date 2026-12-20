@@ -400,6 +400,15 @@ class VoiceSession:
             record = self.answers.get(reply_id)
             if record is None or not record.sentences:
                 continue
+            if any(
+                other.reply_id != reply_id
+                and other.reply_id not in self._registered_message_ids
+                and other.raw_text == record.raw_text
+                for other in self.answers.values()
+            ):
+                # The live answer already published these sentence spans under
+                # its run key; keep that identity for the active session.
+                continue
             await self._send_reply_sentences_for(
                 reply_id, record.sentences, complete=True
             )

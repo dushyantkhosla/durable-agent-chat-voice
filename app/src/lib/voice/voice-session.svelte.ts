@@ -640,7 +640,9 @@ export class VoiceSession {
         );
       }
       if (found) {
-        next.push({ ...found, replyId, text, complete: true });
+        // Keep the existing reply identity (e.g. a live run key) so the
+        // gateway's active-answer frames and tap targets stay aligned.
+        next.push({ ...found, text, complete: true });
       } else {
         next.push({
           replyId,
