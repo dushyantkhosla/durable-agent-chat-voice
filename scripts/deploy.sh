@@ -9,6 +9,10 @@ cd "$ROOT"
 
 echo "== agent-blueprint deploy =="
 
+section() {
+  printf '\n== %s ==\n' "$1"
+}
+
 # --- .env: create + interactive setup on first run only -------------------
 set_env() {
   # set_env KEY VALUE — replace the active KEY= line if present, else the
@@ -77,6 +81,7 @@ offer_next_free_port() {
   local current="$1" suggested answer new_url
   [ -t 0 ] || return 1
   suggested=$(next_free_port "$current")
+  printf '\n== Port ==\n'
   echo "Port ${current} is already in use on this host (next free: ${suggested})."
   read -r -p "Use port ${suggested} instead? [Y/n]: " answer
   case "$answer" in
@@ -128,8 +133,7 @@ if [ ! -f .env ]; then
   cp .env.example .env
   echo "Created .env from .env.example."
   if [ -t 0 ]; then
-    echo
-    echo "--- First-run setup (Enter accepts the default in [brackets]) ---"
+    section "First-run setup (Enter accepts the default in [brackets])"
 
     prompt_secret PWA_TOKEN "PWA_AUTH_TOKEN (blank = generate a random token)"
     if [ -z "$PWA_TOKEN" ]; then
@@ -138,8 +142,7 @@ if [ ! -f .env ]; then
     fi
     set_env PWA_AUTH_TOKEN "$PWA_TOKEN"
 
-    echo
-    echo "Model provider:"
+    section "Model provider"
     echo "  1) openai       2) anthropic    3) opencode-go"
     echo "  4) openrouter   5) deepseek"
     read -r -p "Provider number [3]: " choice
@@ -153,6 +156,7 @@ if [ ! -f .env ]; then
     set_env MODEL_PROVIDER "$PROVIDER"
     prompt_default MODEL_ID "MODEL_ID" "$DEFAULT_MODEL"
     set_env MODEL_ID "$MODEL_ID"
+    section "Provider API key"
     # Provider key: if set in the host environment, tell the user and ask
     # before using it directly (compose interpolation; nothing written to
     # .env). Declining falls back to paste-to-store in .env. If not set in
@@ -184,7 +188,7 @@ if [ ! -f .env ]; then
     prompt_default AGENT_NAME_VALUE "AGENT_NAME" "Assistant"
     set_env AGENT_NAME "$AGENT_NAME_VALUE"
 
-    echo
+    section "Network"
     echo "Bind address:"
     echo "  A) 127.0.0.1 — this host only (default)"
     echo "  B) 0.0.0.0 — reachable on the LAN"
@@ -195,6 +199,7 @@ if [ ! -f .env ]; then
     esac
     set_env HOST_BIND "$HOST_BIND_VALUE"
 
+    section "Port"
     prompt_default PORT_VALUE "PORT" "3000"
     if port_in_use "$PORT_VALUE"; then
       SUGGESTED_PORT=$(next_free_port "$PORT_VALUE")
@@ -236,7 +241,7 @@ if [ -n "$PREFLIGHT_KEY_VAR" ]; then
   if [ -n "${!PREFLIGHT_KEY_VAR:-}" ] && [ "${DECLINED_ENV_KEY:-}" != "$PREFLIGHT_KEY_VAR" ]; then
     if [ "${APPROVED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; then
       echo "Using ${PREFLIGHT_KEY_VAR} from your environment (approved above)."
-    elif approve_env_key "$PREFLIGHT_KEY_VAR"; then
+    elif section "Provider API key" && approve_env_key "$PREFLIGHT_KEY_VAR"; then
       echo "Using ${PREFLIGHT_KEY_VAR} from your environment."
     elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
       DECLINED_ENV_KEY="$PREFLIGHT_KEY_VAR"
@@ -301,7 +306,7 @@ case "$PUBLIC_URL_VAL" in
   http://*|https://*)
     PUBLIC_HOST=$(printf '%s' "$PUBLIC_URL_VAL" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://([^/:]+).*#\1#')
     if [ -n "$PUBLIC_HOST" ] && [ "$PUBLIC_HOST" != "$PUBLIC_URL_VAL" ]; then
-      echo
+      section "Caddy reverse proxy"
       echo "Add this entry to your Caddyfile (adjust the upstream host if Caddy"
       echo "runs on another machine/container — use this server's LAN IP instead"
       echo "of 127.0.0.1):"
@@ -320,16 +325,23 @@ docker network create agent-net >/dev/null 2>&1 || true
 docker volume create voice-gateway_voice_gateway_models >/dev/null
 docker volume create voice-gateway_pi_durable_socket >/dev/null
 
-echo
-echo "==> Building images (quiet — rerun 'docker compose build' for full logs)..."
+section "Build"
+echo "(quiet — rerun 'docker compose build' for full logs)"
 docker compose build --quiet
-echo "==> Starting stack..."
-docker compose up -d
-docker compose ps
 
-echo
+section "Start"
+docker compose --progress=quiet up -d
+
+section "Status"
+docker compose ps --format '{{.Name}}\t{{.Status}}' 2>/dev/null | \
+  while IFS="$(printf '\t')" read -r svc_name svc_status; do
+    [ -n "$svc_name" ] && printf '  %-18s %s\n' "$svc_name" "$svc_status"
+  done
+
+section "Done"
 if [ -n "${PUBLIC_URL_VAL:-}" ]; then
-  echo "==> Done. Open ${PUBLIC_URL_VAL}"
+  echo "Open ${PUBLIC_URL_VAL}"
 else
-  echo "==> Done. Open http://localhost:${DEPLOY_PORT:-3000}"
+  echo "Open http://localhost:${DEPLOY_PORT:-3000}"
 fi
+echo "Logs: docker compose logs -f agent voice-gateway"
