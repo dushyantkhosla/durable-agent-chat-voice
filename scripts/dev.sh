@@ -32,14 +32,28 @@ mkdir -p "$DATA_DIR"
 export VOICE_GATEWAY_DEV_PORT="${VOICE_GATEWAY_DEV_PORT:-8001}"
 
 # Start only the dev gateway from the root compose project + dev override.
-# No --build: the dev override bind-mounts gateway src/static (hot reload), so
-# the image only supplies dependencies — compose builds it automatically when
-# missing. Rebuild manually (`docker compose build voice-gateway`) after
-# changing voice-gateway/pyproject.toml, uv.lock, or the Dockerfile.
+# The image only supplies dependencies (src/static are bind-mounted with
+# hot reload), so rebuild only when the dependency inputs change: hash
+# Dockerfile + pyproject.toml + uv.lock and compare with the stamp written
+# after the last successful build/start. Missing image also builds (compose
+# would auto-build anyway, but the explicit flag keeps the stamp honest).
 # Prod agent/web services are not touched.
 # (rm first: clears any pre-compose manually-run voice-gateway-dev container.)
 docker rm -f voice-gateway-dev >/dev/null 2>&1 || true
-docker compose -f docker-compose.yml -f compose.dev.yaml up -d voice-gateway
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
+}
+DEPS_HASH="$(cat voice-gateway/Dockerfile voice-gateway/pyproject.toml voice-gateway/uv.lock | sha256 | awk '{print $1}')"
+STAMP_FILE="$DATA_DIR/.voice-gateway-image.hash"
+BUILD_FLAG=""
+if ! docker image inspect voice-gateway:local >/dev/null 2>&1 \
+  || [ ! -f "$STAMP_FILE" ] \
+  || [ "$(cat "$STAMP_FILE")" != "$DEPS_HASH" ]; then
+  BUILD_FLAG="--build"
+fi
+# shellcheck disable=SC2086 # BUILD_FLAG is either empty or "--build"
+docker compose -f docker-compose.yml -f compose.dev.yaml up -d $BUILD_FLAG voice-gateway
+printf '%s' "$DEPS_HASH" > "$STAMP_FILE"
 
 echo "Dev voice gateway: ws://127.0.0.1:${VOICE_GATEWAY_DEV_PORT} -> http://host.docker.internal:${APP_PORT}"
 echo "Dev PWA + agent:   http://localhost:${APP_PORT}  (data: app/.dev-data)"
