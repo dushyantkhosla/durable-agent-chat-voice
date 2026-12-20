@@ -7,6 +7,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+echo "== agent-blueprint deploy =="
+
 # --- .env: create + interactive setup on first run only -------------------
 set_env() {
   # set_env KEY VALUE — replace the active KEY= line if present, else the
@@ -51,7 +53,15 @@ provider_key_var() {
 }
 
 port_in_use() {
-  command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+  # lsof (macOS) preferred; ss (Linux) fallback — minimal servers may lack lsof,
+  # which previously made this check silently pass while Docker failed to bind.
+  if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -Eq ":$1[[:space:]]"; then
+    return 0
+  fi
+  return 1
 }
 
 next_free_port() {
@@ -236,9 +246,16 @@ fi
 DEPLOY_PORT=$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2-)
 DEPLOY_PORT="${DEPLOY_PORT:-3000}"
 if port_in_use "$DEPLOY_PORT"; then
-  PORT_OWNER=$(docker ps --format '{{.Names}}' --filter "publish=${DEPLOY_PORT}" 2>/dev/null | head -1)
-  if [ "$PORT_OWNER" != "agent-web" ]; then
-    echo "Host port ${DEPLOY_PORT} is already in use${PORT_OWNER:+ (container: ${PORT_OWNER})}." >&2
+  # Our own agent-web holding the port is fine (redeploy); any other
+  # container publishing it will collide at bind time — abort early.
+  PORT_OWNERS=$(docker ps --format '{{.Names}}' --filter "publish=${DEPLOY_PORT}" 2>/dev/null)
+  FOREIGN_OWNERS=$(printf '%s\n' "$PORT_OWNERS" | grep -vx 'agent-web' | head -3)
+  if [ -n "$FOREIGN_OWNERS" ]; then
+    echo "Host port ${DEPLOY_PORT} is already published by: $(printf '%s' "$FOREIGN_OWNERS" | paste -sd ', ' -)" >&2
+    echo "Free it, or set PORT=<free port> in .env and re-run deploy." >&2
+    exit 1
+  elif ! printf '%s\n' "$PORT_OWNERS" | grep -qx 'agent-web'; then
+    echo "Host port ${DEPLOY_PORT} is already in use by another process on this host." >&2
     echo "Free it, or set PORT=<free port> in .env and re-run deploy." >&2
     exit 1
   fi
@@ -271,5 +288,16 @@ docker network create agent-net >/dev/null 2>&1 || true
 docker volume create voice-gateway_voice_gateway_models >/dev/null
 docker volume create voice-gateway_pi_durable_socket >/dev/null
 
-docker compose up -d --build
+echo
+echo "==> Building images (quiet — rerun 'docker compose build' for full logs)..."
+docker compose build --quiet
+echo "==> Starting stack..."
+docker compose up -d
 docker compose ps
+
+echo
+if [ -n "${PUBLIC_URL_VAL:-}" ]; then
+  echo "==> Done. Open ${PUBLIC_URL_VAL}"
+else
+  echo "==> Done. Open http://localhost:${DEPLOY_PORT:-3000}"
+fi
