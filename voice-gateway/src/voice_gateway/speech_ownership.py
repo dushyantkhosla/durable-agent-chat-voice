@@ -340,7 +340,7 @@ class SpeechOwnershipController:
             return []
 
         if isinstance(event, SpeechOnset):
-            # A short utterance while a Continuation point / resume stretch is
+            # A short utterance while a Continuation point / resume run is
             # active may be a spoken continuation. Defer stop/abort/detach
             # until transcription classifies it (session resolves the intent).
             if event.continuation_pending:

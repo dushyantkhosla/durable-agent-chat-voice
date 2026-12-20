@@ -169,8 +169,8 @@ class VoiceSession:
         self.answers: dict[str, _AnswerRecord] = {}
         self.active_answer_id: str | None = None
         self.playback_paused = False
-        self._stretch_start_sentence_id: int | None = None
-        self._stretch_complete_enqueued = False
+        self._resume_run_start_sentence_id: int | None = None
+        self._resume_run_complete_enqueued = False
         # True after the user taps an older answer while a newer live run is
         # still streaming: the live answer keeps being stored, not spoken.
         self._live_answer_muted = False
@@ -471,11 +471,11 @@ class VoiceSession:
         self.active_answer_id = reply_id
         self.continuation_point = None
         self.playback_paused = False
-        self._finish_continuation_stretch()
+        self._finish_resume_run()
         self.active_sentence_id = None
         self.last_completed_sentence_id = None
-        self._stretch_start_sentence_id = None
-        self._stretch_complete_enqueued = False
+        self._resume_run_start_sentence_id = None
+        self._resume_run_complete_enqueued = False
 
     async def _emit_playback_state(self) -> None:
         payload = {
@@ -494,7 +494,7 @@ class VoiceSession:
         self._last_playback_state = signature
         await self._send_json(payload)
 
-    def _prime_stretch_acks(self, sentences: list[SpokenSentence], offset: int) -> None:
+    def _prime_resume_run_acks(self, sentences: list[SpokenSentence], offset: int) -> None:
         index = next(
             (
                 i
@@ -504,10 +504,10 @@ class VoiceSession:
             None,
         )
         if index is None:
-            self._stretch_start_sentence_id = None
+            self._resume_run_start_sentence_id = None
             self.last_completed_sentence_id = None
         else:
-            self._stretch_start_sentence_id = sentences[index].id
+            self._resume_run_start_sentence_id = sentences[index].id
             self.last_completed_sentence_id = (
                 sentences[index - 1].id if index > 0 else None
             )
@@ -536,9 +536,9 @@ class VoiceSession:
                     sentences[index + 1] if index + 1 < len(sentences) else None,
                     True,
                 )
-        if self._stretch_start_sentence_id is not None:
+        if self._resume_run_start_sentence_id is not None:
             for sentence in sentences:
-                if sentence.id >= self._stretch_start_sentence_id:
+                if sentence.id >= self._resume_run_start_sentence_id:
                     return sentence, True
             return None, True
         if self.continuation_point is not None:
@@ -822,8 +822,8 @@ class VoiceSession:
                 continue
             if self.reply_id is not None:
                 self._activate_answer(self.reply_id)
-                if self._stretch_start_sentence_id is None:
-                    self._stretch_start_sentence_id = chunk.id
+                if self._resume_run_start_sentence_id is None:
+                    self._resume_run_start_sentence_id = chunk.id
                     self.last_completed_sentence_id = None
                     self.active_sentence_id = None
             self._enqueue_tts(chunk.text, "answer", sentence_id=chunk.id)
@@ -856,7 +856,7 @@ class VoiceSession:
         """
         return self.output_active or self._answer_playback_active()
 
-    def _finish_continuation_stretch(self) -> None:
+    def _finish_resume_run(self) -> None:
         self.resume_playback = None
         self.continuation_playback_active = False
 
@@ -883,26 +883,26 @@ class VoiceSession:
     def _speak_resumed_chunks(
         self, chunks: list[SpokenSentence], *, finished: bool
     ) -> None:
-        """Queue resumed Written-answer sentences under a fresh stretch ceiling.
+        """Queue resumed Written-answer sentences under a fresh resume-run ceiling.
 
         Updates the Continuation point to the next unspoken sentence as it
         goes. On a ceiling cut, pins the point at the first unspoken sentence
-        and queues one offer, ending the stretch; a later continuation starts
-        a fresh stretch from that point.
+        and queues one offer, ending the resume run; a later continuation starts
+        a fresh resume run from that point.
         """
         budget = self.settings.max_spoken_words
         if chunks:
             self._drop_pending_cues()
         if not self.speech_budget_capped:
             for index, chunk in enumerate(chunks):
-                if self._stretch_start_sentence_id is None:
+                if self._resume_run_start_sentence_id is None:
                     sentence_id = self._sentence_id_for_resumed_chunk(chunk)
                     if sentence_id is not None:
-                        self._stretch_start_sentence_id = sentence_id
+                        self._resume_run_start_sentence_id = sentence_id
                 if self._consume_speech_budget(
                     chunk, budget=budget, override_point=True
                 ):
-                    self._finish_continuation_stretch()
+                    self._finish_resume_run()
                     return
                 self._enqueue_tts(
                     chunk.text,
@@ -921,7 +921,7 @@ class VoiceSession:
         if finished:
             self.continuation_point = None
             self.resume_playback = None
-            self._stretch_complete_enqueued = True
+            self._resume_run_complete_enqueued = True
             if not self.output_active and self.tts_pending == 0:
                 self.continuation_playback_active = False
 
@@ -980,7 +980,7 @@ class VoiceSession:
 
     async def _resume_from_point(self) -> None:
         if self.resume_playback is not None or self.continuation_playback_active:
-            # Duplicate/overlapping trigger while this stretch is still active.
+            # Duplicate/overlapping trigger while this resume run is still active.
             return
         point = self.continuation_point
         if point is None:
@@ -997,8 +997,8 @@ class VoiceSession:
         self.spoken_answer_words = 0
         self.speech_budget_capped = False
         self.playback_paused = False
-        self._stretch_complete_enqueued = False
-        self._prime_stretch_acks(record.sentences, point.offset)
+        self._resume_run_complete_enqueued = False
+        self._prime_resume_run_acks(record.sentences, point.offset)
         playback = WrittenAnswerPlayback(
             record.raw_text,
             start=point.offset,
@@ -1039,7 +1039,7 @@ class VoiceSession:
         self.tts_event.clear()
         self.browser_drained_generation = None
         self.inflight_job = None
-        self._finish_continuation_stretch()
+        self._finish_resume_run()
         self.playback_paused = True
         await self._send_json(
             {"type": "stop_audio", "generation": new_generation, "reason": "pause"}
@@ -1083,11 +1083,11 @@ class VoiceSession:
         self.continuation_playback_active = False
         self.spoken_answer_words = 0
         self.speech_budget_capped = False
-        self._stretch_complete_enqueued = False
+        self._resume_run_complete_enqueued = False
         self.continuation_point = ContinuationPoint(
             offset=sentence.raw_start, section=sentence.section
         )
-        self._prime_stretch_acks(record.sentences, sentence.raw_start)
+        self._prime_resume_run_acks(record.sentences, sentence.raw_start)
         playback = WrittenAnswerPlayback(
             record.raw_text,
             start=sentence.raw_start,
@@ -1106,7 +1106,7 @@ class VoiceSession:
             if chunks:
                 self._speak_resumed_chunks(chunks, finished=False)
             self.resume_playback = None
-            self._stretch_complete_enqueued = True
+            self._resume_run_complete_enqueued = True
             self.continuation_point = ContinuationPoint(
                 offset=sentence.raw_start, section=sentence.section
             )
@@ -1479,7 +1479,7 @@ class VoiceSession:
         # new answer actually starts speaking; only the live streaming pipeline
         # resets here.
         self._sync_live_answer_record()
-        self._finish_continuation_stretch()
+        self._finish_resume_run()
         self.answer_text = ""
         self.reply_id = None
         self.reply_sentences = []
@@ -1487,8 +1487,8 @@ class VoiceSession:
         self._next_sentence_id = 0
         self.active_sentence_id = None
         self.last_completed_sentence_id = None
-        self._stretch_start_sentence_id = None
-        self._stretch_complete_enqueued = False
+        self._resume_run_start_sentence_id = None
+        self._resume_run_complete_enqueued = False
         self.playback_paused = False
         self._live_answer_muted = False
         self._reset_chunker()
@@ -1525,8 +1525,8 @@ class VoiceSession:
         self.tts_event.clear()
         self.browser_drained_generation = None
         self.inflight_job = None
-        self._finish_continuation_stretch()
-        self._stretch_complete_enqueued = False
+        self._finish_resume_run()
+        self._resume_run_complete_enqueued = False
         self.playback_paused = False
         if reset_chunker:
             self._reset_chunker()
@@ -1734,8 +1734,8 @@ class VoiceSession:
                 self.output_active = False
                 if self.resume_playback is None:
                     self.continuation_playback_active = False
-                if self._stretch_complete_enqueued:
-                    self._stretch_complete_enqueued = False
+                if self._resume_run_complete_enqueued:
+                    self._resume_run_complete_enqueued = False
                     self.continuation_point = None
                 self.controller.handle(ownership.OutputFinished(), now=self._now())
                 await self._emit_state()

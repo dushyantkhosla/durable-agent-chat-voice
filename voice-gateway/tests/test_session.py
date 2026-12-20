@@ -1216,7 +1216,7 @@ async def test_spoken_continuation_resumes_stored_detail_without_model_call(base
         await close_session(session, transport, task)
 
 
-async def test_spoken_continuation_resets_word_ceiling_per_stretch(base_settings: Settings) -> None:
+async def test_spoken_continuation_resets_word_ceiling_per_resume_run(base_settings: Settings) -> None:
     settings = replace(base_settings, max_spoken_words=4, speech_budget_offer_text="Want me to go on?")
     bridge = ManualBridge()
     session, transport, task, bridge, stt, tts = await start_session(
@@ -1240,7 +1240,7 @@ async def test_spoken_continuation_resets_word_ceiling_per_stretch(base_settings
         await _drain_audio(session, transport)
 
         await speak(transport)
-        await wait_until(lambda: len(tts.calls) >= 3, label="first resumed stretch")
+        await wait_until(lambda: len(tts.calls) >= 3, label="first resumed run")
         await asyncio.sleep(0.05)
         assert tts.calls == ["Gist here.", "One two three.", "Want me to go on?"]
         assert session.continuation_point == ContinuationPoint(
@@ -1249,7 +1249,7 @@ async def test_spoken_continuation_resets_word_ceiling_per_stretch(base_settings
         await _drain_audio(session, transport)
 
         await speak(transport)
-        await wait_until(lambda: len(tts.calls) >= 5, label="second resumed stretch")
+        await wait_until(lambda: len(tts.calls) >= 5, label="second resumed run")
         await asyncio.sleep(0.05)
         assert tts.calls == [
             "Gist here.",
