@@ -976,3 +976,173 @@ async def test_say_frame_flushes_greeting_audio_before_answering(base_settings: 
         assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}Help me plan my day"
     finally:
         await close_session(session, transport, task)
+
+
+async def test_reply_sentences_frame_publishes_gateway_spans_and_audio_sentence_ids(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "The fix is in. Tests pass.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("reply_sentences"))
+            and transport.json_frames("reply_sentences")[-1]["complete"] is True
+            and len(tts.calls) >= 2,
+            label="sentence map published",
+        )
+        await asyncio.sleep(0.05)
+
+        frame = transport.json_frames("reply_sentences")[-1]
+        assert frame["reply_id"] == "run-1"
+        sentences = frame["sentences"]
+        assert [(s["id"], s["section"]) for s in sentences] == [
+            (0, "gist"),
+            (1, "gist"),
+            (2, "detail"),
+            (3, "detail"),
+        ]
+        assert [raw[s["raw_start"] : s["raw_end"]] for s in sentences] == [
+            "The fix is in.",
+            "Tests pass.",
+            "Detail one.",
+            "Detail two.",
+        ]
+        assert all(VOICE_DETAIL_MARKER not in raw[s["raw_start"] : s["raw_end"]] for s in sentences)
+
+        answer_starts = [f for f in transport.json_frames("audio_start") if f["kind"] == "answer"]
+        assert answer_starts
+        assert all(isinstance(f.get("sentence_id"), int) for f in answer_starts)
+        assert list(dict.fromkeys(f["sentence_id"] for f in answer_starts)) == [0, 1]
+        assert not any(f.get("sentence_id") in (2, 3) for f in answer_starts)
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_playback_progress_highlights_sentences_including_detail_and_stop_clears(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "The fix is in. Tests pass.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("reply_sentences"))
+            and transport.json_frames("reply_sentences")[-1]["complete"] is True,
+            label="sentence map published",
+        )
+        generation = transport.json_frames("audio_start")[0]["generation"]
+
+        def progress(sentence_id: int, state: str, *, gen: int | None = None) -> None:
+            transport.push(
+                {
+                    "type": "playback_progress",
+                    "generation": generation if gen is None else gen,
+                    "sentence_id": sentence_id,
+                    "state": state,
+                }
+            )
+
+        progress(0, "started")
+        await wait_until(
+            lambda: transport.json_frames("sentence_active")
+            and transport.json_frames("sentence_active")[-1]["sentence_id"] == 0,
+            label="first sentence active",
+        )
+        assert transport.json_frames("sentence_active")[-1]["reply_id"] == "run-1"
+
+        progress(1, "started")
+        await wait_until(
+            lambda: transport.json_frames("sentence_active")[-1]["sentence_id"] == 1,
+            label="second sentence active",
+        )
+        progress(1, "finished")
+        await wait_until(
+            lambda: transport.json_frames("sentence_active")[-1]["sentence_id"] is None,
+            label="highlight cleared after sentence",
+        )
+
+        # Resumed detail playback uses the stored detail sentence's gateway id.
+        progress(2, "started")
+        await wait_until(
+            lambda: transport.json_frames("sentence_active")[-1]["sentence_id"] == 2,
+            label="detail sentence active",
+        )
+
+        # Stale generations and unknown sentence ids are ignored.
+        before = len(transport.json_frames("sentence_active"))
+        progress(0, "started", gen=generation - 1)
+        transport.push(
+            {
+                "type": "playback_progress",
+                "generation": generation,
+                "sentence_id": 999,
+                "state": "started",
+            }
+        )
+        await asyncio.sleep(0.05)
+        assert len(transport.json_frames("sentence_active")) == before
+
+        # A stop flushes audio and clears the highlight.
+        transport.push({"type": "text", "text": "Never mind."})
+        await wait_until(lambda: bool(transport.json_frames("stop_audio")), label="stop audio")
+        await wait_until(
+            lambda: transport.json_frames("sentence_active")[-1]["sentence_id"] is None,
+            label="highlight cleared on stop",
+        )
+        assert transport.json_frames("sentence_active")[-1]["reply_id"] == "run-1"
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_empty_gist_fallback_detail_audio_carries_detail_sentence_ids(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Detail only."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = f"{VOICE_DETAIL_MARKER}\nDetail one. Detail two."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: transport.json_frames("reply_sentences")
+            and transport.json_frames("reply_sentences")[-1]["complete"] is True
+            and len(tts.calls) >= 2,
+            label="fallback detail spoken",
+        )
+        sentences = transport.json_frames("reply_sentences")[-1]["sentences"]
+        assert [(s["id"], s["section"]) for s in sentences] == [(0, "detail"), (1, "detail")]
+        answer_starts = [f for f in transport.json_frames("audio_start") if f["kind"] == "answer"]
+        assert list(dict.fromkeys(f["sentence_id"] for f in answer_starts)) == [0, 1]
+    finally:
+        await close_session(session, transport, task)

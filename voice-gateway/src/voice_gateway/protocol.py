@@ -7,6 +7,7 @@ Client -> gateway
   {"type":"text","text":"...","request_id":"optional"}
   {"type":"say","text":"..."}            typed prompt spoken like a voice turn (starter chips)
   {"type":"playback_drained","generation":3}
+  {"type":"playback_progress","generation":3,"sentence_id":2,"state":"started"|"finished"}
   {"type":"ping"}
 
 Gateway -> client
@@ -18,10 +19,12 @@ Gateway -> client
   {"type":"user_transcript", "text":..., "modality":"voice"|"text", "message_id":...}
   {"type":"assistant_delta", "delta":"..."}
   {"type":"assistant_final", "message_id":"...", "text":"..."}
+  {"type":"reply_sentences", "reply_id":"...", "sentences":[{"id":0,"raw_start":0,"raw_end":12,"section":"gist"|"detail"}], "complete":bool}
+  {"type":"sentence_active", "reply_id":"...", "sentence_id":0|null}
   {"type":"transcript", "messages":[...]}        full authoritative transcript
   {"type":"run", "active":true, "phase":"thinking"|"working"|"speaking"}
   {"type":"cue", "text":"Working on that..."}
-  {"type":"audio_start", "generation":N, "segment_id":N, "kind":"answer"|"cue"|"greeting"|"offer", "sample_rate":24000}
+  {"type":"audio_start", "generation":N, "segment_id":N, "kind":"answer"|"cue"|"greeting"|"offer", "sample_rate":24000, "sentence_id":N}
   binary  PCM16LE mono, 24 kHz TTS audio segments
   {"type":"audio_end", "generation":N, "segment_id":N, "final":bool}
   {"type":"stop_audio", "generation":N, "reason":"barge_in"|"text"|"shutdown"}

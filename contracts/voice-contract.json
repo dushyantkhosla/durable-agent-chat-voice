@@ -31,6 +31,7 @@
       "listen_stop",
       "ping",
       "playback_drained",
+      "playback_progress",
       "say",
       "text"
     ],
@@ -44,6 +45,8 @@
       "error",
       "greeting",
       "pong",
+      "reply_sentences",
+      "sentence_active",
       "session",
       "state",
       "stop_audio",
