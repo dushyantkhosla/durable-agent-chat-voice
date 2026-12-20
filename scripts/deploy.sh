@@ -244,6 +244,28 @@ if port_in_use "$DEPLOY_PORT"; then
   fi
 fi
 
+# --- Caddy hint --------------------------------------------------------------
+# When PUBLIC_URL names a host, print the exact entry for the user's own
+# (outer) Caddy so the subdomain proxies to this stack's published port.
+PUBLIC_URL_VAL=$(grep -E '^PUBLIC_URL=' .env | tail -1 | cut -d= -f2-)
+case "$PUBLIC_URL_VAL" in
+  http://*|https://*)
+    PUBLIC_HOST=$(printf '%s' "$PUBLIC_URL_VAL" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://([^/:]+).*#\1#')
+    if [ -n "$PUBLIC_HOST" ] && [ "$PUBLIC_HOST" != "$PUBLIC_URL_VAL" ]; then
+      echo
+      echo "Add this entry to your Caddyfile (adjust the upstream host if Caddy"
+      echo "runs on another machine/container — use this server's LAN IP instead"
+      echo "of 127.0.0.1):"
+      echo "----------------------------------------"
+      echo "${PUBLIC_HOST} {"
+      echo "    reverse_proxy 127.0.0.1:${DEPLOY_PORT:-3000}"
+      echo "}"
+      echo "----------------------------------------"
+      echo "Point DNS for ${PUBLIC_HOST} at this server and open 80/443 for automatic HTTPS."
+    fi
+    ;;
+esac
+
 # External network/volumes (see docker-compose.yml): create if missing.
 docker network create agent-net >/dev/null 2>&1 || true
 docker volume create voice-gateway_voice_gateway_models >/dev/null
