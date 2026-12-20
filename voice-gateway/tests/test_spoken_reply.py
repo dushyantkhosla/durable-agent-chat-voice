@@ -106,6 +106,36 @@ def test_trailing_full_marker_line_at_end_of_run_is_boundary() -> None:
     assert all("[[" not in item.text for item in spoken)
 
 
+def test_marker_at_start_falls_back_to_detail_across_deltas() -> None:
+    parts = [
+        f"{VOICE_DETAIL_MARKER}\nFirst detail ",
+        "sentence. Second ",
+        "detail sentence.",
+    ]
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+    assert [item.text for item in spoken] == ["First detail sentence.", "Second detail sentence."]
+    assert all(item.section == "detail" for item in spoken)
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset is None
+
+
+def test_marker_split_inside_split_fence_is_still_code_content() -> None:
+    parts = ["Before.\n``", "`\n[[voice-", "detail]]\ncode\n```\nAfter."]
+    raw = "".join(parts)
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+    assert [item.text for item in spoken] == ["Before.", CODE_BLOCK_PHRASE, "After."]
+    assert stream.marker_seen is False
+    assert stream.raw_text == raw
+
+
 def test_crlf_marker_line_is_a_boundary() -> None:
     raw = f"Spoken gist here.\r\n  {VOICE_DETAIL_MARKER}  \r\nDetail sentence here."
     stream = SpokenReplyStream()
