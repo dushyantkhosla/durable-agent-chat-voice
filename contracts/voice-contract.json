@@ -18,6 +18,7 @@
     ]
   },
   "message_max_chars": 12000,
+  "voice_detail_marker": "[[voice-detail]]",
   "audio": {
     "input_sample_rate": 16000,
     "output_sample_rate": 24000,
