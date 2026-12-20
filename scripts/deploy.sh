@@ -70,6 +70,34 @@ next_free_port() {
   echo "$p"
 }
 
+offer_next_free_port() {
+  # offer_next_free_port CURRENT_PORT — if interactive, offer the next free
+  # port; on accept, update PORT (and any :PORT in PUBLIC_URL) in .env and
+  # set DEPLOY_PORT. Returns 0 accepted, 1 declined / non-interactive.
+  local current="$1" suggested answer new_url
+  [ -t 0 ] || return 1
+  suggested=$(next_free_port "$current")
+  echo "Port ${current} is already in use on this host (next free: ${suggested})."
+  read -r -p "Use port ${suggested} instead? [Y/n]: " answer
+  case "$answer" in
+    n|N|no|NO) echo "Keeping port ${current}."; return 1 ;;
+  esac
+  set_env PORT "$suggested"
+  DEPLOY_PORT="$suggested"
+  local current_url
+  current_url=$(grep -E '^PUBLIC_URL=' .env | tail -1 | cut -d= -f2-)
+  if [ -n "$current_url" ]; then
+    # Ports are plain integers, safe to interpolate into the sed pattern.
+    new_url=$(printf '%s' "$current_url" | sed -E "s/:${current}([/:]|$)/:${suggested}\\1/")
+    if [ "$new_url" != "$current_url" ]; then
+      set_env PUBLIC_URL "$new_url"
+      echo "Updated PUBLIC_URL port in .env to match."
+    fi
+  fi
+  echo "Updated .env: PORT=${suggested}"
+  return 0
+}
+
 approve_env_key() {
   # approve_env_key KEY_VAR — tell the user the key was found in their
   # environment and ask before using it directly via compose interpolation.
@@ -246,17 +274,21 @@ fi
 DEPLOY_PORT=$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2-)
 DEPLOY_PORT="${DEPLOY_PORT:-3000}"
 if port_in_use "$DEPLOY_PORT"; then
-  # Our own agent-web holding the port is fine (redeploy); any other
-  # container publishing it will collide at bind time — abort early.
+  # Our own agent-web holding the port is fine (redeploy); any other holder
+  # will collide at bind time. Offer the next free port (updating .env) —
+  # the same flow as first-run setup — instead of failing outright.
   PORT_OWNERS=$(docker ps --format '{{.Names}}' --filter "publish=${DEPLOY_PORT}" 2>/dev/null)
   FOREIGN_OWNERS=$(printf '%s\n' "$PORT_OWNERS" | grep -vx 'agent-web' | head -3)
+  PORT_CONFLICT=0
   if [ -n "$FOREIGN_OWNERS" ]; then
-    echo "Host port ${DEPLOY_PORT} is already published by: $(printf '%s' "$FOREIGN_OWNERS" | paste -sd ', ' -)" >&2
-    echo "Free it, or set PORT=<free port> in .env and re-run deploy." >&2
-    exit 1
+    echo "Host port ${DEPLOY_PORT} is already published by: $(printf '%s' "$FOREIGN_OWNERS" | paste -sd ', ' -)"
+    PORT_CONFLICT=1
   elif ! printf '%s\n' "$PORT_OWNERS" | grep -qx 'agent-web'; then
-    echo "Host port ${DEPLOY_PORT} is already in use by another process on this host." >&2
-    echo "Free it, or set PORT=<free port> in .env and re-run deploy." >&2
+    echo "Host port ${DEPLOY_PORT} is already in use by another process on this host."
+    PORT_CONFLICT=1
+  fi
+  if [ "$PORT_CONFLICT" = 1 ] && ! offer_next_free_port "$DEPLOY_PORT"; then
+    echo "Port ${DEPLOY_PORT} remains occupied. Free it, or set PORT=<free port> in .env and re-run deploy." >&2
     exit 1
   fi
 fi
