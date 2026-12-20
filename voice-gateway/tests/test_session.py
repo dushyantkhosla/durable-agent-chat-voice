@@ -1626,3 +1626,283 @@ async def test_spoken_stop_phrase_pauses_playback_without_abort_or_model_turn(
         assert any(m["role"] == "user" and m["text"] == "wait" for m in messages)
     finally:
         await close_session(session, transport, task)
+
+
+async def test_tap_sentence_speaks_from_sentence_and_moves_continuation_point(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "Gist one. Gist two.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 2, label="gist spoken")
+        await _drain_audio(session, transport)
+
+        transport.push(
+            {"type": "tap_sentence", "reply_id": "run-1", "sentence_id": 2}
+        )
+        await wait_until(lambda: len(tts.calls) >= 4, label="tapped sentence spoken")
+        await asyncio.sleep(0.05)
+        assert tts.calls == [
+            "Gist one.",
+            "Gist two.",
+            "Detail one.",
+            "Detail two.",
+        ]
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Detail one."), section="detail"
+        )
+        generation = transport.json_frames("audio_start")[-1]["generation"]
+        transport.push(
+            {
+                "type": "playback_progress",
+                "generation": generation,
+                "sentence_id": 2,
+                "state": "started",
+            }
+        )
+        await wait_until(
+            lambda: session.active_sentence_id == 2, label="tapped sentence active"
+        )
+        assert transport.json_frames("sentence_active")[-1]["reply_id"] == "run-1"
+        transport.push(
+            {
+                "type": "playback_progress",
+                "generation": generation,
+                "sentence_id": 2,
+                "state": "finished",
+            }
+        )
+        await wait_until(
+            lambda: session.continuation_point
+            == ContinuationPoint(offset=raw.index("Detail two."), section="detail"),
+            label="point advanced to next unspoken",
+        )
+        assert len(bridge.submissions) == 1
+        assert bridge.recorded_turns == []
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_tap_older_answer_reactivates_it_as_active_resumable(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "What else happened?", "go on"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        first_raw = (
+            "First gist.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail one. First detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=first_raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=first_raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="first gist spoken")
+        await _drain_audio(session, transport)
+        first_point = ContinuationPoint(
+            offset=first_raw.index("First detail one."), section="detail"
+        )
+        assert session.continuation_point == first_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 2, label="second submission")
+        bridge.push(RunStarted(run_key="run-2", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-1"))
+        await asyncio.sleep(0.05)
+        # The old point survives until the new answer actually starts speaking.
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == first_point
+
+        second_raw = (
+            "Second gist.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Second detail one. Second detail two."
+        )
+        bridge.push(TextDelta(run_key="run-2", delta=second_raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-2", final_text=second_raw))
+        await wait_until(lambda: len(tts.calls) >= 2, label="second gist spoken")
+        await _drain_audio(session, transport)
+        assert session.active_answer_id == "run-2"
+        assert session.continuation_point == ContinuationPoint(
+            offset=second_raw.index("Second detail one."), section="detail"
+        )
+
+        # Tapping the older answer reactivates it and speaks from that sentence.
+        transport.push(
+            {"type": "tap_sentence", "reply_id": "run-1", "sentence_id": 1}
+        )
+        await wait_until(
+            lambda: tts.calls.count("First detail one.") == 1,
+            label="older answer tapped",
+        )
+        await asyncio.sleep(0.05)
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == ContinuationPoint(
+            offset=first_raw.index("First detail one."), section="detail"
+        )
+
+        generation = transport.json_frames("audio_start")[-1]["generation"]
+        transport.push(
+            {
+                "type": "playback_progress",
+                "generation": generation,
+                "sentence_id": 1,
+                "state": "started",
+            }
+        )
+        await wait_until(lambda: session.active_sentence_id == 1, label="tap active")
+        transport.push({"type": "pause_playback"})
+        await wait_until(lambda: session.playback_paused is True, label="paused old answer")
+        await wait_until(
+            lambda: any(f.get("reason") == "pause" for f in transport.json_frames("stop_audio")),
+            label="pause audio",
+        )
+
+        # A spoken continuation now resumes the reactivated older answer.
+        await speak(transport)
+        await wait_until(lambda: len(bridge.recorded_turns) == 1, label="go on recorded")
+        await asyncio.sleep(0.05)
+        assert len(bridge.submissions) == 2
+        assert bridge.aborts == []
+        assert session.active_answer_id == "run-1"
+        assert tts.calls[-2:] == ["First detail one.", "First detail two."]
+        assert session.continuation_point is None
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_new_run_failure_before_speaking_preserves_previous_continuation_point(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "Another question."],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        raw = (
+            "Gist here.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="first answer")
+        await _drain_audio(session, transport)
+        old_point = ContinuationPoint(offset=raw.index("Detail one."), section="detail")
+        assert session.continuation_point == old_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 2, label="second submission")
+        bridge.push(RunStarted(run_key="run-2", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-2", final_text="", failed=True))
+        await wait_until(
+            lambda: bool(transport.json_frames("error")), label="failed run reported"
+        )
+        await asyncio.sleep(0.05)
+
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == old_point
+        assert session.answers["run-1"].raw_text == raw
+    finally:
+        await close_session(session, transport, task)
+
+
+class SeededSnapshotBridge(ManualBridge):
+    def __init__(self, messages: list[ChatMessage]) -> None:
+        super().__init__()
+        self.seed_messages = messages
+
+    def subscribe(self, conversation_id: int) -> ManualSubscription:
+        self.submission = ManualSubscription()
+        self.submission.queue.put_nowait(
+            AgentSnapshot(
+                messages=list(self.seed_messages),
+                active=False,
+                phase="idle",
+                partial_text="",
+                run_key=None,
+            )
+        )
+        return self.submission
+
+
+async def test_reconnect_has_no_active_point_and_tapping_stored_answer_recovers(
+    base_settings: Settings,
+) -> None:
+    raw = (
+        "Stored gist.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Stored detail one. Stored detail two."
+    )
+    bridge = SeededSnapshotBridge(
+        [
+            ChatMessage(id="msg-1", role="assistant", text=raw, timestamp=1),
+        ]
+    )
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=[], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await wait_until(
+            lambda: bool(transport.json_frames("reply_sentences")),
+            label="stored sentence map hydrated",
+        )
+        await asyncio.sleep(0.05)
+        frame = transport.json_frames("reply_sentences")[-1]
+        assert frame["reply_id"] == "msg-1"
+        assert frame["complete"] is True
+        assert [(s["id"], s["section"]) for s in frame["sentences"]] == [
+            (0, "gist"),
+            (1, "detail"),
+            (2, "detail"),
+        ]
+        assert session.continuation_point is None
+        assert session.active_answer_id is None
+        assert not any(
+            f["continuation_available"] for f in transport.json_frames("playback_state")
+        )
+
+        transport.push(
+            {"type": "tap_sentence", "reply_id": "msg-1", "sentence_id": 1}
+        )
+        await wait_until(lambda: len(tts.calls) >= 2, label="stored answer resumed")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Stored detail one.", "Stored detail two."]
+        assert session.active_answer_id == "msg-1"
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Stored detail one."), section="detail"
+        )
+        answer_starts = [
+            f for f in transport.json_frames("audio_start") if f["kind"] == "answer"
+        ]
+        assert list(dict.fromkeys(f["sentence_id"] for f in answer_starts)) == [1, 2]
+    finally:
+        await close_session(session, transport, task)
