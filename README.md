@@ -59,8 +59,8 @@ Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
 ```bash
 cp .env.example .env
 # Edit .env: set PWA_AUTH_TOKEN and the API key for your MODEL_PROVIDER/MODEL_ID
-# (single root .env configures agent + voice-gateway; deploy.sh pre-creates agent-net/volumes)
-docker compose up -d --build   # or the pnpm shortcut: pnpm deploy
+# (single root .env configures agent + voice-gateway)
+pnpm deploy   # preferred: pre-creates agent-net/volumes if missing, then docker compose up -d --build
 docker compose logs -f agent
 ```
 
