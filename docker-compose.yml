@@ -3,7 +3,7 @@ services:
   # its API/SSE, and proxies the voice WebSocket to the standalone gateway.
   web:
     image: caddy:2.10.2-alpine
-    container_name: agent-web
+    container_name: ${AGENT_CONTAINER_PREFIX:-assistant}-web
     restart: unless-stopped
     ports:
       # Loopback by default; set HOST_BIND=0.0.0.0 only to deliberately expose it.
@@ -21,7 +21,7 @@ services:
       context: .
       dockerfile: Dockerfile
     image: agent-blueprint:base
-    container_name: agent-blueprint
+    container_name: ${AGENT_CONTAINER_PREFIX:-assistant}
     init: true
     restart: unless-stopped
     # Reachable only on agent-net; the Caddy `web` service owns the host port.
@@ -63,7 +63,7 @@ services:
       context: ./voice-gateway
       dockerfile: Dockerfile
     image: voice-gateway:local
-    container_name: voice-gateway
+    container_name: ${AGENT_CONTAINER_PREFIX:-assistant}-voice-gateway
     init: true
     restart: unless-stopped
     expose:
@@ -100,7 +100,7 @@ services:
   # Optional Unix-domain-socket transport sidecar (see voice-gateway README).
   pi-socket-proxy:
     image: alpine/socat:1.8.0.3
-    container_name: voice-gateway-pi-socket
+    container_name: ${AGENT_CONTAINER_PREFIX:-assistant}-pi-socket-proxy
     profiles: ["socket"]
     restart: unless-stopped
     command:

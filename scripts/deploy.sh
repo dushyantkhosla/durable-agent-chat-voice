@@ -48,6 +48,17 @@ prompt_default() {
   printf -v "$var" '%s' "$answer"
 }
 
+agent_container_prefix() {
+  # agent_container_prefix NAME -> Docker-safe slug (lowercase, [a-z0-9-]).
+  local slug
+  slug=$(printf '%s' "${1:-Assistant}" \
+    | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
+  slug=$(printf '%s' "$slug" | cut -c1-40 | sed -E 's/-+$//')
+  if [ -z "$slug" ]; then slug="assistant"; fi
+  printf '%s' "$slug"
+}
+
 provider_key_var() {
   # provider_key_var PROVIDER -> env var holding that provider's API key (or empty).
   case "$1" in
@@ -74,12 +85,13 @@ port_in_use() {
 
 next_free_port() {
   # First port not in use — except a port held only by our own previous
-  # agent-web container counts as reusable (redeploy after rm .env would
-  # otherwise drift upward past our own still-running web container).
+  # web container (legacy agent-web or the current <prefix>-web) counts as
+  # reusable (redeploy after rm .env would otherwise drift upward past our
+  # own still-running web container).
   local p="$1" owners foreign
   while port_in_use "$p"; do
     owners=$(docker ps --format '{{.Names}}' --filter "publish=${p}" 2>/dev/null)
-    foreign=$(printf '%s\n' "$owners" | grep -vx 'agent-web' || true)
+    foreign=$(printf '%s\n' "$owners" | grep -vx -e 'agent-web' -e "${WEB_CONTAINER_NAME:-assistant-web}" || true)
     if [ -n "$owners" ] && [ -z "$foreign" ]; then break; fi
     p=$((p + 1))
   done
@@ -200,6 +212,10 @@ if [ ! -f .env ]; then
     section "Agent"
     prompt_default AGENT_NAME_VALUE "AGENT_NAME" "Assistant"
     set_env AGENT_NAME "$AGENT_NAME_VALUE"
+    AGENT_CONTAINER_PREFIX=$(agent_container_prefix "$AGENT_NAME_VALUE")
+    export AGENT_CONTAINER_PREFIX
+    WEB_CONTAINER_NAME="${AGENT_CONTAINER_PREFIX}-web"
+    set_env AGENT_CONTAINER_PREFIX "$AGENT_CONTAINER_PREFIX"
 
     section "Network"
     echo "Bind address:"
@@ -237,13 +253,24 @@ if [ ! -f .env ]; then
     esac
 
     echo
-    echo "Wrote .env (provider=${PROVIDER}, model=${MODEL_ID}, bind=${HOST_BIND_VALUE}:${PORT_VALUE})."
-    echo "Re-run with the .env edited by hand any time; deploy never overwrites an existing .env."
+    echo "Wrote .env (provider=${PROVIDER}, model=${MODEL_ID}, bind=${HOST_BIND_VALUE}:${PORT_VALUE}, containers=${AGENT_CONTAINER_PREFIX}-*)."
+    echo "Re-run with the .env edited by hand any time; AGENT_CONTAINER_PREFIX is refreshed from AGENT_NAME on every deploy."
   else
     echo "No tty for interactive setup: edit .env (set PWA_AUTH_TOKEN + provider key/model), then re-run." >&2
     exit 1
   fi
 fi
+
+# --- Container-name prefix (every run) ---------------------------------------
+# Derive AGENT_CONTAINER_PREFIX from the current AGENT_NAME so containers are
+# grouped as <prefix>, <prefix>-web, <prefix>-voice-gateway, etc. This also
+# migrates existing .env files that predate the variable, and tracks manual
+# AGENT_NAME edits on the next deploy.
+DEPLOY_AGENT_NAME=$(grep -E '^AGENT_NAME=' .env | tail -1 | cut -d= -f2- || true)
+AGENT_CONTAINER_PREFIX=$(agent_container_prefix "${DEPLOY_AGENT_NAME:-Assistant}")
+export AGENT_CONTAINER_PREFIX
+WEB_CONTAINER_NAME="${AGENT_CONTAINER_PREFIX}-web"
+set_env AGENT_CONTAINER_PREFIX "$AGENT_CONTAINER_PREFIX"
 
 # --- Provider-key preflight (every run) ------------------------------------
 # OK if the key is in the host environment (compose reads it directly) or in
@@ -292,16 +319,17 @@ fi
 DEPLOY_PORT=$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2- || true)
 DEPLOY_PORT="${DEPLOY_PORT:-3000}"
 if port_in_use "$DEPLOY_PORT"; then
-  # Our own agent-web holding the port is fine (redeploy); any other holder
-  # will collide at bind time. Offer the next free port (updating .env) —
+  # Our own web container holding the port is fine (redeploy, including a
+  # legacy agent-web from before dynamic naming); any other holder will
+  # collide at bind time. Offer the next free port (updating .env) —
   # the same flow as first-run setup — instead of failing outright.
   PORT_OWNERS=$(docker ps --format '{{.Names}}' --filter "publish=${DEPLOY_PORT}" 2>/dev/null)
-  FOREIGN_OWNERS=$(printf '%s\n' "$PORT_OWNERS" | grep -vx 'agent-web' | head -3 || true)
+  FOREIGN_OWNERS=$(printf '%s\n' "$PORT_OWNERS" | grep -vx -e 'agent-web' -e "$WEB_CONTAINER_NAME" | head -3 || true)
   PORT_CONFLICT=0
   if [ -n "$FOREIGN_OWNERS" ]; then
     echo "Host port ${DEPLOY_PORT} is already published by: $(printf '%s' "$FOREIGN_OWNERS" | paste -sd ', ' -)"
     PORT_CONFLICT=1
-  elif ! printf '%s\n' "$PORT_OWNERS" | grep -qx 'agent-web'; then
+  elif ! printf '%s\n' "$PORT_OWNERS" | grep -qx -e 'agent-web' -e "$WEB_CONTAINER_NAME"; then
     echo "Host port ${DEPLOY_PORT} is already in use by another process on this host."
     PORT_CONFLICT=1
   fi

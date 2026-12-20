@@ -21,7 +21,7 @@ logic lives in `scripts/`. App deps belong in `app/package.json` (`cd app && npm
 ## Run-mode rules
 
 - **Dev is the default.** Test changes against the dev stack (`:5173` + `:8001`), not the
-  prod containers. The prod compose containers (`agent-blueprint`, `agent-web` on `:3000`)
+  prod containers. The prod compose containers (named `<agent-slug>` / `<agent-slug>-web` on `:3000`, from `AGENT_CONTAINER_PREFIX`)
   are a separate, long-running stack — don't recreate/restart them casually; `pnpm deploy`
   is the deliberate way to update them.
 - **One `.env`** at the repo root configures agent + gateway (same `PWA_AUTH_TOKEN`).
