@@ -50,6 +50,16 @@ provider_key_var() {
   esac
 }
 
+port_in_use() {
+  command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+}
+
+next_free_port() {
+  local p="$1"
+  while port_in_use "$p"; do p=$((p + 1)); done
+  echo "$p"
+}
+
 approve_env_key() {
   # approve_env_key KEY_VAR — tell the user the key was found in their
   # environment and ask before using it directly via compose interpolation.
@@ -148,6 +158,15 @@ if [ ! -f .env ]; then
     set_env HOST_BIND "$HOST_BIND_VALUE"
 
     prompt_default PORT_VALUE "PORT" "3000"
+    if port_in_use "$PORT_VALUE"; then
+      SUGGESTED_PORT=$(next_free_port "$PORT_VALUE")
+      echo "Port ${PORT_VALUE} is already in use on this host."
+      read -r -p "Use port ${SUGGESTED_PORT} instead? [Y/n]: " port_answer
+      case "$port_answer" in
+        n|N|no|NO) echo "Keeping ${PORT_VALUE} (compose will fail to bind if it stays occupied)." ;;
+        *) PORT_VALUE="$SUGGESTED_PORT"; echo "Using port ${PORT_VALUE}." ;;
+      esac
+    fi
     set_env PORT "$PORT_VALUE"
 
     prompt_default PUBLIC_URL_VALUE "PUBLIC_URL (your https:// subdomain, blank = auto localhost)" ""
@@ -209,6 +228,20 @@ fi
 # to the .env value instead of silently preferring the environment.
 if [ -n "${DECLINED_ENV_KEY:-}" ]; then
   unset "$DECLINED_ENV_KEY"
+fi
+
+# --- Port preflight (every run) ---------------------------------------------
+# Abort early (with a clear message) if the configured host port is held by a
+# process other than our own web container, instead of a raw docker bind error.
+DEPLOY_PORT=$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2-)
+DEPLOY_PORT="${DEPLOY_PORT:-3000}"
+if port_in_use "$DEPLOY_PORT"; then
+  PORT_OWNER=$(docker ps --format '{{.Names}}' --filter "publish=${DEPLOY_PORT}" 2>/dev/null | head -1)
+  if [ "$PORT_OWNER" != "agent-web" ]; then
+    echo "Host port ${DEPLOY_PORT} is already in use${PORT_OWNER:+ (container: ${PORT_OWNER})}." >&2
+    echo "Free it, or set PORT=<free port> in .env and re-run deploy." >&2
+    exit 1
+  fi
 fi
 
 # External network/volumes (see docker-compose.yml): create if missing.
