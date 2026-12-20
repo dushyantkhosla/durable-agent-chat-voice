@@ -14,6 +14,7 @@ from voice_gateway.pi_bridge import (
     AgentEvent,
     AgentSnapshot,
     BridgeStatus,
+    ChatMessage,
     ConversationSummary,
     GenerationStarted,
     RunEnded,
@@ -620,6 +621,7 @@ class ManualBridge:
         self.submission: ManualSubscription | None = None
         self.submissions: list[dict[str, Any]] = []
         self.aborts: list[int] = []
+        self.recorded_turns: list[ChatMessage] = []
 
     async def start(self) -> None:
         return None
@@ -643,6 +645,16 @@ class ManualBridge:
 
     async def abort(self, conversation_id: int) -> None:
         self.aborts.append(conversation_id)
+
+    async def record_user_turn(self, conversation_id: int, text: str) -> ChatMessage:
+        message = ChatMessage(
+            id=f"manual-continuation-{len(self.recorded_turns) + 1}",
+            role="user",
+            text=text,
+            timestamp=1 + len(self.recorded_turns),
+        )
+        self.recorded_turns.append(message)
+        return message
 
     def subscribe(self, conversation_id: int) -> ManualSubscription:
         self.submission = ManualSubscription()
@@ -974,5 +986,166 @@ async def test_say_frame_flushes_greeting_audio_before_answering(base_settings: 
         await wait_until(lambda: any(f.get("reason") == "say" for f in transport.json_frames("stop_audio")), label="greeting flushed")
         await wait_until(lambda: len(bridge.submissions) == 1, label="say submission")
         assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}Help me plan my day"
+    finally:
+        await close_session(session, transport, task)
+
+
+async def _drain_audio(session: VoiceSession, transport: MemoryTransport) -> None:
+    starts = transport.json_frames("audio_start")
+    assert starts, "expected audio before draining"
+    generation = starts[-1]["generation"]
+    transport.push({"type": "playback_drained", "generation": generation})
+    await wait_until(
+        lambda: not session.output_active and session.tts_pending == 0,
+        label="audio drained",
+    )
+
+
+async def test_spoken_continuation_resumes_stored_detail_without_model_call(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "go on"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "The fix is in.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail sentence. Second detail sentence."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        assert tts.calls == ["The fix is in."]
+        await _drain_audio(session, transport)
+
+        await speak(transport)
+        await wait_until(lambda: len(tts.calls) >= 3, label="detail resumed")
+        await asyncio.sleep(0.05)
+
+        assert tts.calls == [
+            "The fix is in.",
+            "First detail sentence.",
+            "Second detail sentence.",
+        ]
+        assert len(bridge.submissions) == 1
+        assert bridge.aborts == []
+        assert len(bridge.recorded_turns) == 1
+        assert bridge.recorded_turns[0].text == "go on"
+        assert session.continuation_point is None
+        assert len(transport.json_frames("assistant_final")) == 1
+        messages = transport.json_frames("transcript")[-1]["messages"]
+        assert any(m["role"] == "user" and m["text"] == "go on" for m in messages)
+        assert not any(VOICE_DETAIL_MARKER in call for call in tts.calls)
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_spoken_continuation_resets_word_ceiling_per_stretch(base_settings: Settings) -> None:
+    settings = replace(base_settings, max_spoken_words=4, speech_budget_offer_text="Want me to go on?")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings,
+        transcripts=["Explain.", "go on", "go on"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "Gist here.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "One two three. Four five six. Seven eight nine."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        await _drain_audio(session, transport)
+
+        await speak(transport)
+        await wait_until(lambda: len(tts.calls) >= 3, label="first resumed stretch")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Gist here.", "One two three.", "Want me to go on?"]
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Four five six."), section="detail"
+        )
+        await _drain_audio(session, transport)
+
+        await speak(transport)
+        await wait_until(lambda: len(tts.calls) >= 5, label="second resumed stretch")
+        await asyncio.sleep(0.05)
+        assert tts.calls == [
+            "Gist here.",
+            "One two three.",
+            "Want me to go on?",
+            "Four five six.",
+            "Want me to go on?",
+        ]
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Seven eight nine."), section="detail"
+        )
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_go_on_without_continuation_point_falls_through_to_model(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["go on"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="model fallthrough")
+        assert bridge.submissions[0]["content"] == f"{VOICE_TURN_PREFIX}go on"
+        assert bridge.recorded_turns == []
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_duplicate_continuation_trigger_during_playback_is_coalesced(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain.", "go on", "go on"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "Gist here.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two. Detail three."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        await _drain_audio(session, transport)
+
+        await speak(transport)
+        await wait_until(lambda: len(tts.calls) >= 4, label="detail resumed")
+        assert tts.calls == ["Gist here.", "Detail one.", "Detail two.", "Detail three."]
+        assert session.output_active is True
+
+        # A second trigger while that resumed playback is still sounding must
+        # not queue the detail again or start a model run.
+        await speak(transport)
+        await wait_until(lambda: len(bridge.recorded_turns) == 2, label="duplicate recorded")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Gist here.", "Detail one.", "Detail two.", "Detail three."]
+        assert len(bridge.submissions) == 1
+        assert bridge.aborts == []
+        assert session.continuation_point is None
     finally:
         await close_session(session, transport, task)
