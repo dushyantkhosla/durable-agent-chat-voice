@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from voice_gateway import audio_vad, protocol, stt, tts
 from voice_gateway import server as gateway_server
+from voice_gateway.spoken_reply import VOICE_DETAIL_MARKER
 from voice_gateway.audio_vad import FakeVad
 from voice_gateway.config import Settings
 from voice_gateway.mock_agent import MockAgentBridge
@@ -110,6 +111,10 @@ def test_message_cap_matches_gateway_text_and_say_frames() -> None:
                 rejected = _next_json_frame(ws)
                 assert rejected["type"] == "error"
                 assert "too long" in rejected["message"].lower()
+
+
+def test_voice_detail_marker_matches_contract() -> None:
+    assert VOICE_DETAIL_MARKER == CONTRACT["voice_detail_marker"]
 
 
 def test_audio_constants_match_gateway_modules() -> None:
