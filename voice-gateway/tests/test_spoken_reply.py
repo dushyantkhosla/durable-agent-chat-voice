@@ -4,6 +4,9 @@ from voice_gateway.spoken_reply import (
     VOICE_DETAIL_MARKER,
     ContinuationPoint,
     SpokenReplyStream,
+    WrittenAnswerPlayback,
+    is_stop_phrase,
+    segment_written_answer,
 )
 from voice_gateway.text_sanitizer import CODE_BLOCK_PHRASE
 
@@ -351,3 +354,59 @@ def test_empty_gist_fallback_detail_sentences_are_recorded_with_ids() -> None:
         (0, "detail", "Detail one."),
         (1, "detail", "Detail two."),
     ]
+
+
+def test_stop_phrase_classifier_matches_short_pause_triggers_only() -> None:
+    for phrase in ("stop", "Stop.", "please stop", "wait", "hold on", "pause", "pause please"):
+        assert is_stop_phrase(phrase), phrase
+    for phrase in (
+        "stop the build",
+        "wait what happened to the tests",
+        "go on",
+        "continue",
+        "",
+    ):
+        assert not is_stop_phrase(phrase), phrase
+
+
+def test_segment_written_answer_matches_live_stream_sentence_map() -> None:
+    raw = (
+        "First gist sentence. Second gist sentence.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail one. Detail two."
+    )
+    stream = SpokenReplyStream()
+    stream.feed(raw)
+    stream.flush()
+
+    sentences = segment_written_answer(raw)
+
+    assert [(s.id, s.section, s.text, s.raw_start, s.raw_end) for s in sentences] == [
+        (s.id, s.section, s.text, s.raw_start, s.raw_end) for s in stream.sentences
+    ]
+
+
+def test_segment_written_answer_marker_first_matches_fallback_sentence_map() -> None:
+    raw = f"{VOICE_DETAIL_MARKER}\nDetail one. Detail two."
+    sentences = segment_written_answer(raw)
+    assert [(s.id, s.section, s.text) for s in sentences] == [
+        (0, "detail", "Detail one."),
+        (1, "detail", "Detail two."),
+    ]
+
+
+def test_written_answer_playback_from_sentence_offset_replays_remaining() -> None:
+    raw = (
+        "Gist here.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail one. Detail two. Detail three."
+    )
+    sentences = segment_written_answer(raw)
+    start = sentences[2]  # Detail two.
+    playback = WrittenAnswerPlayback(
+        raw, start=start.raw_start, section=start.section
+    )
+    spoken = playback.start() + playback.flush()
+    assert [s.text for s in spoken] == ["Detail two.", "Detail three."]
+    assert spoken[0].raw_start == start.raw_start
+    assert spoken[0].section == "detail"

@@ -44,6 +44,35 @@ def is_continuation_phrase(text: str) -> bool:
     return " ".join(words) in _CONTINUATION_CORES
 
 
+_STOP_CORES = {
+    "stop",
+    "wait",
+    "hold on",
+    "pause",
+    "stop reading",
+    "stop talking",
+    "be quiet",
+}
+
+
+def is_stop_phrase(text: str) -> bool:
+    """True for a complete short spoken stop/pause trigger."""
+    words = re.findall(r"[a-z0-9']+", text.lower())
+    while words and words[0] == "please":
+        words.pop(0)
+    while words and words[-1] == "please":
+        words.pop()
+    return " ".join(words) in _STOP_CORES
+
+
+def segment_written_answer(raw_text: str, *, max_chunk_chars: int = 320) -> list[SpokenSentence]:
+    """Deterministically segment a stored Written answer into sentence records."""
+    stream = SpokenReplyStream(max_chunk_chars=max_chunk_chars)
+    stream.feed(raw_text)
+    stream.flush()
+    return list(stream.sentences)
+
+
 @dataclass(frozen=True)
 class ContinuationPoint:
     """Where speech stopped and can resume inside the stored Written answer."""
