@@ -100,6 +100,7 @@ class VoiceSubmitCancelled:
 @dataclass(frozen=True)
 class SpeechOnset:
     output_active: bool
+    continuation_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -339,6 +340,11 @@ class SpeechOwnershipController:
             return []
 
         if isinstance(event, SpeechOnset):
+            # A short utterance while a Continuation point / resume stretch is
+            # active may be a spoken continuation. Defer stop/abort/detach
+            # until transcription classifies it (session resolves the intent).
+            if event.continuation_pending:
+                return []
             if (
                 self.greeting_active
                 and not self.remote_active
