@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { SESSION_COOKIE, sessionCookieValue } from '../src/lib/server/auth.ts';
 import { MAX_MESSAGE_CHARS, validateMessageContent } from '../src/lib/server/message-limit.ts';
 import { VOICE_CONTINUATION_KIND } from '../src/lib/voice/continuation-entry.ts';
+import { VOICE_DETAIL_MARKER } from '../src/lib/voice-reply.ts';
 
 type GoldenVector = { token: string; digest: string };
 
@@ -17,6 +18,7 @@ type VoiceContract = {
     golden_vectors: GoldenVector[];
   };
   message_max_chars: number;
+  voice_detail_marker: string;
   audio: {
     input_sample_rate: number;
     output_sample_rate: number;
@@ -73,6 +75,12 @@ describe('voice contract: message character cap', () => {
     const overCap = validateMessageContent('a'.repeat(cap + 1));
     assert.equal(overCap.ok, false);
     if (!overCap.ok) assert.match(overCap.error, new RegExp(String(cap)));
+  });
+});
+
+describe('voice contract: reply marker', () => {
+  it('uses the contract voice detail marker', () => {
+    assert.equal(VOICE_DETAIL_MARKER, contract.voice_detail_marker);
   });
 });
 

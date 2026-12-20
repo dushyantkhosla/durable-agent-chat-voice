@@ -39,6 +39,8 @@
   import { Sheet } from '$lib/components/ui/sheet';
   import { Textarea } from '$lib/components/ui/textarea';
   import { cn, formatBytes, formatTime } from '$lib/utils';
+  import { blocks, messageText, userMessageText } from '$lib/chat-messages';
+  import { splitVoiceReply } from '$lib/voice-reply';
   import {
     VOICE_CONTINUATION_KIND,
     voiceContinuationEntryText
@@ -365,31 +367,6 @@
 
   /* ----------------------------- message helpers ---------------------------- */
 
-  function blocks(message: Message | undefined): ContentBlock[] {
-    if (!message || !Array.isArray(message.content)) return [];
-    return message.content.filter((block): block is ContentBlock => Boolean(block) && typeof block === 'object');
-  }
-
-  function messageText(message: Message | undefined): string {
-    if (!message) return '';
-    if (typeof message.content === 'string') return message.content;
-    return blocks(message)
-      .filter((block) => block.type === 'text')
-      .map((block) => block.text ?? '')
-      .join('\n')
-      .trim();
-  }
-
-  // Voice-originated turns are stored with a leading "[voice] " tag (see
-  // voice-gateway) so the agent knows to answer in spoken style; hide the
-  // implementation tag in the Chat transcript.
-  const VOICE_TURN_PREFIX = '[voice] ';
-
-  function userMessageText(message: Message | undefined): string {
-    const text = messageText(message);
-    return text.startsWith(VOICE_TURN_PREFIX) ? text.slice(VOICE_TURN_PREFIX.length) : text;
-  }
-
   function messageThinking(message: Message | undefined): string {
     return blocks(message)
       .filter((block) => block.type === 'thinking')
@@ -519,6 +496,7 @@
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
   {@const text = messageText(message)}
+  {@const reply = splitVoiceReply(text)}
   {@const thinking = messageThinking(message)}
   {@const calls = toolCalls(message)}
   <div class="min-w-0 space-y-2">
@@ -528,9 +506,25 @@
         <div class="mt-2 whitespace-pre-wrap font-mono text-[11px] leading-relaxed">{thinking}</div>
       </details>
     {/if}
-    {#if text}
+    {#if reply.gist !== null}
+      <div
+        class={cn(
+          'rounded-r-lg border-l-2 border-primary/60 bg-muted/40 px-3 py-2',
+          streaming && 'opacity-95'
+        )}
+      >
+        <div class="prose prose-sm max-w-none font-medium dark:prose-invert">
+          <Markdown content={reply.gist} />
+        </div>
+      </div>
+      {#if reply.detail}
+        <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
+          <Markdown content={reply.detail} />
+        </div>
+      {/if}
+    {:else if reply.detail}
       <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
-        <Markdown content={text} />
+        <Markdown content={reply.detail} />
       </div>
     {/if}
     {#if calls.length > 0}
