@@ -11,5 +11,10 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
+# External network/volumes (see docker-compose.yml): create if missing.
+docker network create agent-net >/dev/null 2>&1 || true
+docker volume create voice-gateway_voice_gateway_models >/dev/null
+docker volume create voice-gateway_pi_durable_socket >/dev/null
+
 docker compose up -d --build
 docker compose ps

@@ -111,7 +111,7 @@ Mock facts live only in that gateway process. They are intentionally not durable
 ## Quick start — Docker Compose with Pi Durable
 
 The integrated stack is the **root** `docker-compose.yml`, which now includes the
-`voice-gateway` service (single root `.env`, compose-managed `agent-net` network):
+`voice-gateway` service (single root `.env`; `agent-net`/model volumes are external, pre-created by `scripts/deploy.sh`):
 
 ```bash
 # From the repository root:
@@ -425,7 +425,7 @@ Integrated front-end files live in the parent repo, not in this directory:
 
 ```text
 ../Caddyfile                                      # :3000 -> agent, /voice WS upgrade -> voice-gateway:8000
-../docker-compose.yml                             # web (Caddy) + agent + voice-gateway on managed agent-net (integrated stack)
+../docker-compose.yml                             # web (Caddy) + agent + voice-gateway on external agent-net (integrated stack)
 ../app/src/routes/voice/+page.svelte              # minimal Voice screen (waveform + memory dialog)
 ../app/src/lib/voice/voice-session.svelte.ts      # capture/playback/WebSocket session for the Voice screen
 ../app/src/lib/components/VoiceWaveform.svelte    # animation driven by mic/TTS audio levels
@@ -515,7 +515,7 @@ same-origin through Caddy (`/voice` → `voice-gateway:8000`); no page or consol
 | Symptom | Check |
 |---|---|
 | `401` / agent unauthorized | `PWA_AUTH_TOKEN` must equal Pi Durable's `PWA_AUTH_TOKEN` (legacy alias `PI_DURABLE_TOKEN` is still accepted when unset). In the integrated root compose the gateway reads the single root `.env`; only the standalone compose in this directory reads `voice-gateway/.env` — check you're editing the file your stack actually uses. |
-| Compose: network `agent-net` not found | Only affects the standalone gateway compose (external network): `docker network create agent-net`. The integrated root compose manages `agent-net` itself. For a separately managed Pi Durable container, attach it once with `docker network connect`. |
+| Compose: network `agent-net` not found | The network is external in both compose files; `pnpm deploy`/`scripts/dev.sh` create it if missing, otherwise: `docker network create agent-net`. For a separately managed Pi Durable container, attach it once with `docker network connect`. |
 | Compose: host `agent-blueprint` not found | Start Pi Durable from the repository root Compose file, or set `PI_DURABLE_URL=http://<container-name>:3000` for an external container. |
 | Voice control says unavailable / `conversation_in_use` | Make sure `voice-gateway` is running in `voice-gateway/`; close any other voice-enabled tab for that conversation, wait for cleanup, then toggle Voice off/on. Text still works while voice is unavailable. |
 | Gateway unreachable through port 3000 | Check `docker ps` for `agent-web` (Caddy), `voice-gateway`, and `agent-blueprint`; `docker logs agent-web` shows proxy errors for `/voice`. |

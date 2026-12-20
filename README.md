@@ -59,7 +59,7 @@ Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
 ```bash
 cp .env.example .env
 # Edit .env: set PWA_AUTH_TOKEN and the API key for your MODEL_PROVIDER/MODEL_ID
-# (single root .env configures agent + voice-gateway; agent-net is compose-managed)
+# (single root .env configures agent + voice-gateway; deploy.sh pre-creates agent-net/volumes)
 docker compose up -d --build   # or the pnpm shortcut: pnpm deploy
 docker compose logs -f agent
 ```
@@ -137,7 +137,7 @@ Then open http://localhost:5173. For a production-style check: `npm run check &&
 .
 ├── Dockerfile                      # Slim node:22-slim base image, non-root agent, essential CLIs only
 ├── Dockerfile.specialized.example  # Child image example: Python + uv + RenderCV for an HR agent
-├── docker-compose.yml              # web (Caddy :3000) + agent + voice-gateway on managed agent-net; one .env
+├── docker-compose.yml              # web (Caddy :3000) + agent + voice-gateway on external agent-net; one .env
 ├── compose.dev.yaml                # Dev override (bind-mounted gateway src, --reload) used by scripts/dev.sh
 ├── package.json                    # pnpm/npm shortcuts only: `dev` and `deploy` -> scripts/
 ├── scripts/                        # dev.sh (hot-reload stack) and deploy.sh (compose up -d --build)

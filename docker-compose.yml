@@ -118,14 +118,19 @@ services:
       start_period: 20s
 
 networks:
-  # Managed by this compose project (created on first up). The explicit name
-  # preserves the shared boundary older standalone setups already created.
+  # Pre-created by scripts/deploy.sh and scripts/dev.sh (`docker network
+  # create agent-net` if missing) so existing deployments — and the former
+  # standalone voice-gateway project's resources — are adopted without
+  # project-label warnings. Explicit names preserve the model cache volume.
   agent-net:
     name: agent-net
+    external: true
 
 volumes:
   agent_data:
   voice_gateway_models:
     name: voice-gateway_voice_gateway_models
+    external: true
   pi_durable_socket:
     name: voice-gateway_pi_durable_socket
+    external: true

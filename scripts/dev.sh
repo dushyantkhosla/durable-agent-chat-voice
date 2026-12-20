@@ -42,6 +42,10 @@ export VOICE_GATEWAY_DEV_PORT="${VOICE_GATEWAY_DEV_PORT:-8001}"
 # Prod agent/web services are not touched.
 # (rm first: clears any pre-compose manually-run voice-gateway-dev container.)
 docker rm -f voice-gateway-dev >/dev/null 2>&1 || true
+# External network/volumes (see docker-compose.yml): create if missing.
+docker network create agent-net >/dev/null 2>&1 || true
+docker volume create voice-gateway_voice_gateway_models >/dev/null
+docker volume create voice-gateway_pi_durable_socket >/dev/null
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
 }

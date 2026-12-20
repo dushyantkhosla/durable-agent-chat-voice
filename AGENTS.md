@@ -10,7 +10,7 @@ Speech ownership, Voice contract). Specs/smoke reports: `docs/specs/`, `docs/rep
 | Task | Command |
 |---|---|
 | Dev (default) | `pnpm dev` (= `./scripts/dev.sh`) — host Vite hot-reload on first free port ≥5173 + compose `voice-gateway-dev` container (loopback `:8001`, bind-mounted gateway src with `--reload`). Dev data in `app/.dev-data`. |
-| Prod deploy | `pnpm deploy` (= `./scripts/deploy.sh`) — `docker compose up -d --build` for the single root stack: `web` (Caddy) + `agent` + `voice-gateway` on compose-managed `agent-net`, config from the single root `.env`. |
+| Prod deploy | `pnpm deploy` (= `./scripts/deploy.sh`) — `docker compose up -d --build` for the single root stack: `web` (Caddy) + `agent` + `voice-gateway` on external `agent-net` (pre-created by deploy.sh), config from the single root `.env`. |
 | Stop prod | `docker compose stop` |
 | Prod logs | `docker compose logs -f agent` / `voice-gateway` |
 
