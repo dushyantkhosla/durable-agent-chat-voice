@@ -24,6 +24,8 @@ while port_in_use "$APP_PORT"; do
   APP_PORT=$((APP_PORT + 1))
 done
 export APP_PORT
+# Root .env sets PORT=3000 (prod); the harness log/URLs should name the dev port.
+export PUBLIC_URL="http://localhost:${APP_PORT}"
 
 export WORKSPACE_DIR="$ROOT/workspace"
 export DATA_DIR="$ROOT/app/.dev-data"
