@@ -1149,3 +1149,81 @@ async def test_duplicate_continuation_trigger_during_playback_is_coalesced(base_
         assert session.continuation_point is None
     finally:
         await close_session(session, transport, task)
+
+
+async def test_continuation_during_live_detail_streaming_speaks_as_sentences_arrive(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain.", "go on"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        prefix = f"Gist here.\n{VOICE_DETAIL_MARKER}\nFirst detail"
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=prefix, generation="gen-1"))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        assert tts.calls == ["Gist here."]
+        assert session.continuation_point == ContinuationPoint(
+            offset=prefix.index("First detail"), section="detail"
+        )
+        await _drain_audio(session, transport)
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.recorded_turns) == 1, label="continuation accepted")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Gist here."]
+        assert bridge.aborts == []
+
+        bridge.push(
+            TextDelta(
+                run_key="run-1",
+                delta=" sentence arrives. Second detail sentence",
+                generation="gen-1",
+            )
+        )
+        await wait_until(
+            lambda: "First detail sentence arrives." in tts.calls,
+            label="live detail sentence spoken",
+        )
+
+        tail = " completes. Third detail sentence."
+        bridge.push(TextDelta(run_key="run-1", delta=tail, generation="gen-1"))
+        await wait_until(
+            lambda: "Second detail sentence completes." in tts.calls,
+            label="next live detail sentence spoken",
+        )
+        assert tts.calls == [
+            "Gist here.",
+            "First detail sentence arrives.",
+            "Second detail sentence completes.",
+        ]
+        assert len(bridge.submissions) == 1
+        assert bridge.aborts == []
+        assert session.continuation_point is not None
+
+        full = prefix + " sentence arrives. Second detail sentence" + tail
+        bridge.push(RunEnded(run_key="run-1", final_text=full))
+        await wait_until(
+            lambda: "Third detail sentence." in tts.calls,
+            label="final live detail sentence flushed",
+        )
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final")),
+            label="run ended",
+        )
+        assert tts.calls == [
+            "Gist here.",
+            "First detail sentence arrives.",
+            "Second detail sentence completes.",
+            "Third detail sentence.",
+        ]
+        assert session.continuation_point is None
+        assert session.resume_playback is None
+    finally:
+        await close_session(session, transport, task)
