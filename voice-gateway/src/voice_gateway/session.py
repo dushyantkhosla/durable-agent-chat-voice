@@ -170,6 +170,9 @@ class VoiceSession:
         self.playback_paused = False
         self._stretch_start_sentence_id: int | None = None
         self._stretch_complete_enqueued = False
+        # True after the user taps an older answer while a newer live run is
+        # still streaming: the live answer keeps being stored, not spoken.
+        self._live_answer_muted = False
         # Default idle playback state is implicit on connect/sync; only changes
         # are sent as playback_state frames.
         self._last_playback_state: tuple[Any, ...] | None = (None, False, False)
@@ -704,6 +707,8 @@ class VoiceSession:
         self._sync_live_answer_record()
         if collected:
             await self._send_reply_sentences(complete=False)
+        if self._live_answer_muted:
+            return
         if self.playback_paused:
             self._sync_detail_continuation()
             await self._emit_playback_state()
@@ -729,13 +734,15 @@ class VoiceSession:
         self._sync_live_answer_record()
         if self.reply_id is not None:
             await self._send_reply_sentences(complete=True)
+        muted = self._live_answer_muted
         if (
             sentences
             and self.resume_playback is None
             and not self.playback_paused
+            and not muted
         ):
             self._speak_answer_chunks(sentences)
-        if self.resume_playback is None:
+        if self.resume_playback is None and not muted:
             self._sync_detail_continuation()
         self._reset_chunker()
         if sentences:
@@ -1029,15 +1036,19 @@ class VoiceSession:
         if sentence is None:
             return
         live = self._answer_is_live(reply_id)
+        live_streaming = self.controller.owned_run_key is not None
         if (
             self.output_active
             or self.tts_pending
             or self.resume_playback is not None
             or self.continuation_playback_active
         ):
-            await self._flush_output("tap", reset_chunker=not live)
+            await self._flush_output(
+                "tap", reset_chunker=not live and not live_streaming
+            )
         self._sync_live_answer_record()
         self.active_answer_id = reply_id
+        self._live_answer_muted = live_streaming and not live
         self.playback_paused = False
         self.resume_playback = None
         self.continuation_playback_active = False
@@ -1450,6 +1461,7 @@ class VoiceSession:
         self._stretch_start_sentence_id = None
         self._stretch_complete_enqueued = False
         self.playback_paused = False
+        self._live_answer_muted = False
         self._reset_chunker()
         self.spoken_answer_words = 0
         self.speech_budget_capped = False

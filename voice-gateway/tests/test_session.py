@@ -1855,6 +1855,110 @@ async def test_tap_older_answer_reactivates_it_as_active_resumable(
         await close_session(session, transport, task)
 
 
+async def test_tap_older_answer_during_live_generation_is_not_interrupted_by_new_deltas(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "What else happened?"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        first_raw = (
+            "First gist.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail one. First detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=first_raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=first_raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="first gist spoken")
+        await _drain_audio(session, transport)
+        first_point = ContinuationPoint(
+            offset=first_raw.index("First detail one."), section="detail"
+        )
+        assert session.continuation_point == first_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 2, label="second submission")
+        bridge.push(RunStarted(run_key="run-2", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-1"))
+        second_prefix = "Second gist one. "
+        bridge.push(TextDelta(run_key="run-2", delta=second_prefix, generation="gen-1"))
+        await wait_until(lambda: "Second gist one." in tts.calls, label="second gist speaking")
+        assert session.active_answer_id == "run-2"
+
+        # The user taps the older answer while run-2 is still streaming.
+        transport.push(
+            {"type": "tap_sentence", "reply_id": "run-1", "sentence_id": 1}
+        )
+        await wait_until(
+            lambda: tts.calls.count("First detail one.") == 1, label="older answer tapped"
+        )
+        tapped_calls = list(tts.calls)
+        assert tapped_calls[-2:] == ["First detail one.", "First detail two."]
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == first_point
+
+        second_rest = (
+            "Second gist two.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Second detail one."
+        )
+        second_raw = second_prefix + second_rest
+        bridge.push(TextDelta(run_key="run-2", delta=second_rest, generation="gen-1"))
+        await asyncio.sleep(0.05)
+
+        # Live deltas keep updating run-2's stored answer, but must not speak,
+        # reactivate run-2, or interrupt the tapped playback.
+        assert tts.calls == tapped_calls
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == first_point
+        assert session.answer_text == second_raw
+        assert [
+            f["reason"] for f in transport.json_frames("stop_audio")
+        ] == ["tap"]
+
+        bridge.push(RunEnded(run_key="run-2", final_text=second_raw))
+        await wait_until(
+            lambda: any(
+                f["run_key"] == "run-2" for f in transport.json_frames("assistant_final")
+            ),
+            label="second answer finalized",
+        )
+        await asyncio.sleep(0.05)
+        assert session.active_answer_id == "run-1"
+        assert session.continuation_point == first_point
+        stored = session.answers["run-2"]
+        assert stored.raw_text == second_raw
+        assert [s.text for s in stored.sentences] == [
+            "Second gist one.",
+            "Second gist two.",
+            "Second detail one.",
+        ]
+        assert [second_raw[s.raw_start : s.raw_end] for s in stored.sentences] == [
+            "Second gist one.",
+            "Second gist two.",
+            "Second detail one.",
+        ]
+        assert session.answers["run-1"].raw_text == first_raw
+
+        # The still-stored live answer remains tappable afterwards.
+        transport.push(
+            {"type": "tap_sentence", "reply_id": "run-2", "sentence_id": 2}
+        )
+        await wait_until(
+            lambda: "Second detail one." in tts.calls, label="newer answer tapped"
+        )
+        assert session.active_answer_id == "run-2"
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_new_run_failure_before_speaking_preserves_previous_continuation_point(
     base_settings: Settings,
 ) -> None:
