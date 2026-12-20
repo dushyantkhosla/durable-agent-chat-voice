@@ -5,6 +5,7 @@ from voice_gateway.spoken_reply import (
     ContinuationPoint,
     SpokenReplyStream,
 )
+from voice_gateway.text_sanitizer import CODE_BLOCK_PHRASE
 
 
 def test_stream_speaks_sanitized_gist_and_stores_detail_silently() -> None:
@@ -28,3 +29,103 @@ def test_stream_speaks_sanitized_gist_and_stores_detail_silently() -> None:
     assert "regression test" not in " ".join(item.text for item in spoken)
     assert VOICE_DETAIL_MARKER not in " ".join(item.text for item in spoken)
     assert ContinuationPoint(offset=raw.index("I changed"), section="detail").offset == raw.index("I changed")
+
+
+def test_marker_split_across_deltas_is_held_and_never_spoken() -> None:
+    parts = [
+        "The fix is in.\n[[voice-",
+        "detail",
+        "]]\n",
+        "The detail sentence starts here. More detail follows.",
+    ]
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+    raw = "".join(parts)
+
+    assert [item.text for item in spoken] == ["The fix is in."]
+    assert stream.marker_seen is True
+    assert stream.raw_text == raw
+    assert stream.detail_continuation_offset == raw.index("The detail sentence")
+    assert VOICE_DETAIL_MARKER not in " ".join(item.text for item in spoken)
+    assert "More detail" not in " ".join(item.text for item in spoken)
+
+
+def test_marker_inside_fenced_code_is_not_a_boundary() -> None:
+    raw = (
+        "Before the code.\n"
+        "```markdown\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "still code\n"
+        "```\n"
+        "After the code.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail text."
+    )
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+
+    assert [item.text for item in spoken] == ["Before the code.", CODE_BLOCK_PHRASE, "After the code."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset == raw.index("Detail text.")
+    assert all(item.section == "gist" for item in spoken)
+
+
+def test_reply_with_only_a_fenced_marker_is_markerless() -> None:
+    raw = (
+        "Before.\n"
+        "```\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "```\n"
+        "After."
+    )
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [item.text for item in spoken] == ["Before.", CODE_BLOCK_PHRASE, "After."]
+    assert stream.marker_seen is False
+    assert stream.detail_continuation_offset is None
+
+
+def test_trailing_partial_marker_is_dropped_never_spoken() -> None:
+    stream = SpokenReplyStream()
+    spoken = stream.feed("All done here.\n[[voice-det") + stream.flush()
+    assert [item.text for item in spoken] == ["All done here."]
+    assert stream.marker_seen is False
+    assert all("[[" not in item.text for item in spoken)
+
+
+def test_trailing_full_marker_line_at_end_of_run_is_boundary() -> None:
+    raw = f"All done here.\n{VOICE_DETAIL_MARKER}"
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [item.text for item in spoken] == ["All done here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset is None
+    assert all("[[" not in item.text for item in spoken)
+
+
+def test_crlf_marker_line_is_a_boundary() -> None:
+    raw = f"Spoken gist here.\r\n  {VOICE_DETAIL_MARKER}  \r\nDetail sentence here."
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [item.text for item in spoken] == ["Spoken gist here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset == raw.index("Detail sentence")
+
+
+def test_later_marker_lines_hidden_in_empty_gist_fallback() -> None:
+    raw = (
+        f"{VOICE_DETAIL_MARKER}\n"
+        "First detail sentence.\n"
+        f"  {VOICE_DETAIL_MARKER}  \n"
+        "Second detail sentence."
+    )
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [item.text for item in spoken] == ["First detail sentence.", "Second detail sentence."]
+    assert all(item.section == "detail" for item in spoken)
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset is None
+    assert all(VOICE_DETAIL_MARKER not in item.text for item in spoken)

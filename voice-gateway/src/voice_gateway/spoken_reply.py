@@ -55,7 +55,9 @@ def _candidate_status(line: str) -> Literal["prefix", "exact", "no"]:
         return "exact"
     if len(rest) < len(VOICE_DETAIL_MARKER) and VOICE_DETAIL_MARKER.startswith(rest):
         return "prefix"
-    if rest.startswith(VOICE_DETAIL_MARKER) and all(ch in " \t" for ch in rest[len(VOICE_DETAIL_MARKER) :]):
+    if rest.startswith(VOICE_DETAIL_MARKER) and all(
+        ch in " \t\r" for ch in rest[len(VOICE_DETAIL_MARKER) :]
+    ):
         return "exact"
     return "no"
 
