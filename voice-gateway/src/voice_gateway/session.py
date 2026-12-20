@@ -38,8 +38,9 @@ from .pi_bridge import (
 )
 from . import speech_ownership as ownership
 from .protocol import MAX_MESSAGE_CHARS, PcmFramer, segment_pcm
+from .spoken_reply import ContinuationPoint, SpokenReplyStream, SpokenSentence
 from .stt import STTEngine
-from .text_sanitizer import SpeechTextChunker, count_spoken_words
+from .text_sanitizer import count_spoken_words
 from .tts import TTSEngine
 
 log = logging.getLogger(__name__)
@@ -128,7 +129,8 @@ class VoiceSession:
         self.remote_partial = ""
         self._last_transcript_signature: tuple[Any, ...] | None = None
         self._last_state = ""
-        self.chunker = SpeechTextChunker(max_chunk_chars=settings.max_chunk_chars)
+        self.spoken_reply = SpokenReplyStream(max_chunk_chars=settings.max_chunk_chars)
+        self.continuation_point: ContinuationPoint | None = None
 
         # Audio output epochs and pipeline bookkeeping.
         self.generation = 0
@@ -415,24 +417,33 @@ class VoiceSession:
         )
         if "speak" not in actions:
             return
-        chunks = self.chunker.feed(event.delta)
-        if chunks:
+        sentences = self.spoken_reply.feed(event.delta)
+        if sentences:
             self._drop_pending_cues()
-            self._speak_answer_chunks(chunks)
+            self._speak_answer_chunks(sentences)
             await self._emit_state()
+        self._sync_detail_continuation()
 
     async def _flush_chunker_to_tts(self) -> None:
-        chunks = self.chunker.flush()
-        self.chunker = SpeechTextChunker(max_chunk_chars=self.settings.max_chunk_chars)
-        if chunks:
-            self._speak_answer_chunks(chunks)
+        sentences = self.spoken_reply.flush()
+        if sentences:
+            self._speak_answer_chunks(sentences)
+        self._sync_detail_continuation()
+        self._reset_chunker()
+        if sentences:
             await self._emit_state()
 
-    def _speak_answer_chunks(self, chunks: list[str]) -> None:
+    def _sync_detail_continuation(self) -> None:
+        offset = self.spoken_reply.detail_continuation_offset
+        if offset is not None and self.continuation_point is None:
+            self.continuation_point = ContinuationPoint(offset=offset, section="detail")
+
+    def _speak_answer_chunks(self, chunks: list[SpokenSentence]) -> None:
         """Queue answer chunks under the per-turn spoken-word ceiling.
 
         Once the ceiling is crossed, remaining prose stays silent (it is still in
-        the shared transcript) and one short offer question is queued instead, so
+        the shared transcript), the Continuation point is pinned at the next
+        unspoken sentence, and one short offer question is queued instead, so
         the user can ask the agent to go on.
         """
         budget = self.settings.max_spoken_words
@@ -440,15 +451,20 @@ class VoiceSession:
             if budget > 0:
                 if self.speech_budget_capped:
                     continue
-                words = count_spoken_words(chunk)
+                words = count_spoken_words(chunk.text)
                 if words and self.spoken_answer_words > 0 and self.spoken_answer_words + words > budget:
                     self.speech_budget_capped = True
+                    if self.continuation_point is None:
+                        self.continuation_point = ContinuationPoint(
+                            offset=chunk.raw_start,
+                            section=chunk.section,
+                        )
                     offer = self.settings.speech_budget_offer_text.strip()
                     if offer:
                         self._enqueue_tts(offer, "offer")
                     continue
                 self.spoken_answer_words += words
-            self._enqueue_tts(chunk, "answer")
+            self._enqueue_tts(chunk.text, "answer")
 
     async def _on_run_ended(self, event: RunEnded) -> None:
         actions = self.controller.handle(
@@ -756,9 +772,10 @@ class VoiceSession:
         return asyncio.get_running_loop().time()
 
     def _reset_chunker(self) -> None:
-        self.chunker = SpeechTextChunker(max_chunk_chars=self.settings.max_chunk_chars)
+        self.spoken_reply = SpokenReplyStream(max_chunk_chars=self.settings.max_chunk_chars)
 
     def _start_owned_turn(self) -> None:
+        self.continuation_point = None
         self._reset_chunker()
         self.spoken_answer_words = 0
         self.speech_budget_capped = False

@@ -23,6 +23,7 @@ from voice_gateway.pi_bridge import (
 )
 from voice_gateway.protocol import MAX_AUDIO_FRAME_BYTES
 from voice_gateway.session import VOICE_TURN_PREFIX, VoiceSession
+from voice_gateway.spoken_reply import ContinuationPoint, VOICE_DETAIL_MARKER
 from voice_gateway.stt import FakeSTTEngine
 from voice_gateway.tts import FakeTTSEngine
 
@@ -201,6 +202,40 @@ async def test_voice_turn_streams_text_and_audio_and_uses_conversation(monkeypat
         generation = starts[0]["generation"]
         transport.push({"type": "playback_drained", "generation": generation})
         await wait_until(lambda: transport.json_frames("state")[-1]["state"] == "idle", label="idle after playback")
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_voice_reply_speaks_only_gist_and_stores_detail_silently(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "The fix is in. Tests pass.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "The full explanation is here. It has more detail."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final"))
+            and len(tts.calls) >= 2,
+            label="gist speech",
+        )
+        await asyncio.sleep(0.05)
+
+        assert tts.calls == ["The fix is in.", "Tests pass."]
+        assert transport.json_frames("assistant_final")[-1]["text"] == raw
+        assert not any("full explanation" in call for call in tts.calls)
+        assert not any(VOICE_DETAIL_MARKER in call for call in tts.calls)
+        detail_offset = raw.index("The full explanation")
+        assert session.continuation_point == ContinuationPoint(offset=detail_offset, section="detail")
     finally:
         await close_session(session, transport, task)
 
