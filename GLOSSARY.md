@@ -22,3 +22,19 @@ Which run and generation may speak in a voice session, and when barge-in
 stops audio, aborts or steers the remote run, or cues the user that the
 agent is still working.
 _Avoid_: turn state
+
+**Spoken gist**:
+The opening section of a **Written answer**, written to be heard aloud
+rather than read.
+_Avoid_: spoken summary, summary
+
+**Written answer**:
+The full text of an assistant reply as stored in the shared transcript
+and shown on screen, beginning with its **Spoken gist** when one is
+present.
+_Avoid_: full answer
+
+**Continuation point**:
+The place inside a **Written answer** where speech last stopped and can
+resume.
+_Avoid_: resume cursor, bookmark
