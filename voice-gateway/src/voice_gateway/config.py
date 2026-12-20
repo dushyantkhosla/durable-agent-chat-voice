@@ -183,7 +183,7 @@ class Settings:
             stt_revision=os.getenv("STT_REVISION", cls.stt_revision),
             stt_mlx_revision=os.getenv("STT_MLX_REVISION", cls.stt_mlx_revision),
             tts_mlx_revision=os.getenv("TTS_MLX_REVISION", cls.tts_mlx_revision),
-            tts_voice=os.getenv("TTS_VOICE", "af_heart"),
+            tts_voice=os.getenv("TTS_VOICE") or "af_heart",
             tts_lang_code=os.getenv("TTS_LANG_CODE", "a"),
             tts_onnx_lang=os.getenv("TTS_ONNX_LANG", "en-us"),
             tts_speed=_env_float("TTS_SPEED", 1.0),
