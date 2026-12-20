@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { ArrowLeft, Brain, LoaderCircle, MessageSquare, Mic, RotateCcw } from '@lucide/svelte';
+  import Markdown from '$lib/components/Markdown.svelte';
   import ThemeToggle from '$lib/components/ThemeToggle.svelte';
   import VoiceWaveform from '$lib/components/VoiceWaveform.svelte';
   import { Badge } from '$lib/components/ui/badge';
@@ -10,6 +11,7 @@
   import { resolveSelectedConversation } from '$lib/conversation-selection';
   import { cn } from '$lib/utils';
   import { VoiceSession } from '$lib/voice/voice-session.svelte';
+  import { renderMarkdownInline } from '$lib/markdown';
   import { buildVoiceAnswerView } from '$lib/voice/reply-display';
   import type { MemoryItem } from '$lib/types';
 
@@ -469,35 +471,46 @@
         aria-label="Written answer"
       >
         {#each latestAnswer.view.sections as section (section.section)}
-          <div
-            class={cn(
-              'whitespace-pre-wrap leading-relaxed',
-              section.section === 'gist' ? 'font-medium text-foreground' : 'mt-2 text-muted-foreground'
-            )}
-          >
-            {#each section.pieces as piece, index (index)}
-              {#if piece.sentenceId !== null}
-                <span
-                  role="button"
-                  tabindex="0"
-                  data-sentence-id={piece.sentenceId}
-                  class={cn(
-                    'cursor-pointer rounded hover:bg-muted/60',
-                    piece.active && 'bg-primary/15 px-0.5 font-medium text-foreground'
-                  )}
-                  onclick={() => tapPiece(latestAnswer.replyId, piece.sentenceId)}
-                  onkeydown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      tapPiece(latestAnswer.replyId, piece.sentenceId);
-                    }
-                  }}>{piece.text}</span
-                >
-              {:else}
-                <span>{piece.text}</span>
-              {/if}
-            {/each}
-          </div>
+          {@const tappable = section.pieces.some((piece) => piece.sentenceId !== null)}
+          {#if tappable}
+            <div
+              class={cn(
+                'whitespace-pre-wrap leading-relaxed',
+                section.section === 'gist' ? 'font-medium text-foreground' : 'mt-2 text-muted-foreground'
+              )}
+            >
+              {#each section.pieces as piece, index (index)}
+                {#if piece.sentenceId !== null}
+                  <span
+                    role="button"
+                    tabindex="0"
+                    data-sentence-id={piece.sentenceId}
+                    class={cn(
+                      'cursor-pointer rounded hover:bg-muted/60',
+                      piece.active && 'bg-primary/15 px-0.5 font-medium text-foreground'
+                    )}
+                    onclick={() => tapPiece(latestAnswer.replyId, piece.sentenceId)}
+                    onkeydown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        tapPiece(latestAnswer.replyId, piece.sentenceId);
+                      }
+                    }}>{@html renderMarkdownInline(piece.text)}</span
+                  >
+                {:else}
+                  <span>{@html renderMarkdownInline(piece.text)}</span>
+                {/if}
+              {/each}
+            </div>
+          {:else}
+            <div
+              class={cn(
+                section.section === 'gist' ? 'font-medium text-foreground' : 'mt-2 text-muted-foreground'
+              )}
+            >
+              <Markdown content={section.pieces.map((piece) => piece.text).join('')} />
+            </div>
+          {/if}
         {/each}
       </section>
     {/if}

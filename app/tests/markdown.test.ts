@@ -15,7 +15,7 @@ const { JSDOM } = await import('jsdom');
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 (globalThis as unknown as { window: unknown }).window = dom.window;
 
-const { renderMarkdown } = await import('../src/lib/markdown.ts');
+const { renderMarkdown, renderMarkdownInline } = await import('../src/lib/markdown.ts');
 
 function assertInert(html: string): void {
   const parsed = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
@@ -66,6 +66,14 @@ describe('renderMarkdown sanitizing', () => {
     ]) {
       assertInert(renderMarkdown(input));
     }
+  });
+
+  it('renders inline markdown for voice sentence pieces without block wrappers', () => {
+    const html = renderMarkdownInline('**Season 1** — see [Wikipedia](https://example.com)');
+    assert.match(html, /<strong>Season 1<\/strong>/);
+    assert.match(html, /href="https:\/\/example\.com"/);
+    assert.ok(!html.includes('<p>'), `inline render leaked a block wrapper: ${html}`);
+    assertInert(renderMarkdownInline('**x** <script>alert(1)</script>'));
   });
 
   it('drops javascript: URLs from markdown links and raw anchors', () => {
