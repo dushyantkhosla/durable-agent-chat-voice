@@ -1505,3 +1505,124 @@ async def test_continue_control_resumes_from_continuation_point_without_model_ca
         )
     finally:
         await close_session(session, transport, task)
+
+
+async def test_pause_during_playback_keeps_point_at_last_completed_and_resume_continues_next(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "Gist one. Gist two.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 2, label="gist spoken")
+        generation = transport.json_frames("audio_start")[0]["generation"]
+
+        def progress(sentence_id: int, state: str) -> None:
+            transport.push(
+                {
+                    "type": "playback_progress",
+                    "generation": generation,
+                    "sentence_id": sentence_id,
+                    "state": state,
+                }
+            )
+
+        progress(0, "started")
+        progress(0, "finished")
+        progress(1, "started")
+        await wait_until(
+            lambda: session.active_sentence_id == 1, label="second gist sentence active"
+        )
+
+        transport.push({"type": "pause_playback"})
+        await wait_until(
+            lambda: any(f.get("reason") == "pause" for f in transport.json_frames("stop_audio")),
+            label="pause stop_audio",
+        )
+        await wait_until(lambda: session.playback_paused is True, label="paused state")
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Gist two."), section="gist"
+        )
+        await wait_until(
+            lambda: transport.json_frames("playback_state")[-1]["paused"] is True,
+            label="paused advertised",
+        )
+        assert transport.json_frames("playback_state")[-1]["continuation_available"] is True
+        assert session.output_active is False
+        assert len(bridge.submissions) == 1
+        assert bridge.recorded_turns == []
+
+        transport.push({"type": "continue"})
+        await wait_until(lambda: len(tts.calls) >= 5, label="resumed from next unspoken")
+        await asyncio.sleep(0.05)
+        assert tts.calls == [
+            "Gist one.",
+            "Gist two.",
+            "Gist two.",
+            "Detail one.",
+            "Detail two.",
+        ]
+        assert session.continuation_point is None
+        assert session.playback_paused is False
+        assert len(bridge.submissions) == 1
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_spoken_stop_phrase_pauses_playback_without_abort_or_model_turn(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "wait"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "The fix is in.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail sentence. Second detail sentence."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("First detail"), section="detail"
+        )
+
+        await speak(transport)
+        await wait_until(
+            lambda: any(f.get("reason") == "pause" for f in transport.json_frames("stop_audio")),
+            label="stop phrase paused playback",
+        )
+        await wait_until(lambda: len(bridge.recorded_turns) == 1, label="stop recorded")
+        await asyncio.sleep(0.05)
+
+        assert bridge.recorded_turns[0].text == "wait"
+        assert len(bridge.submissions) == 1
+        assert bridge.aborts == []
+        assert session.playback_paused is True
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("First detail"), section="detail"
+        )
+        messages = transport.json_frames("transcript")[-1]["messages"]
+        assert any(m["role"] == "user" and m["text"] == "wait" for m in messages)
+    finally:
+        await close_session(session, transport, task)
