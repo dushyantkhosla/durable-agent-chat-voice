@@ -2046,6 +2046,69 @@ async def test_go_on_during_new_run_generation_replaces_old_playback_when_new_an
         await close_session(session, transport, task)
 
 
+async def test_run_failure_after_gist_speaks_error_and_keeps_partial_detail_tappable(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "Gist sentence.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Partial detail sentence. Unfinished detail"
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw, failed=True))
+        await wait_until(
+            lambda: bool(transport.json_frames("error"))
+            and bool(transport.json_frames("assistant_final")),
+            label="failed run reported",
+        )
+        await wait_until(
+            lambda: any("something went wrong" in call for call in tts.calls),
+            label="spoken run failure error",
+        )
+        await asyncio.sleep(0.05)
+
+        assert tts.calls == [
+            "Gist sentence.",
+            "Sorry, something went wrong before I could finish.",
+        ]
+        assert not any("Partial detail" in call for call in tts.calls)
+        assert not any("Unfinished detail" in call for call in tts.calls)
+        detail_offset = raw.index("Partial detail sentence.")
+        assert session.continuation_point == ContinuationPoint(
+            offset=detail_offset, section="detail"
+        )
+        assert session.active_answer_id == "run-1"
+        frame = transport.json_frames("reply_sentences")[-1]
+        assert frame["complete"] is True
+        detail_sentences = [
+            s for s in frame["sentences"] if s["section"] == "detail"
+        ]
+        assert [s["id"] for s in detail_sentences] == [1, 2]
+        assert raw[detail_sentences[0]["raw_start"] : detail_sentences[0]["raw_end"]] == (
+            "Partial detail sentence."
+        )
+
+        # The partial detail already stored is tappable and replayable.
+        transport.push(
+            {"type": "tap_sentence", "reply_id": "run-1", "sentence_id": 1}
+        )
+        await wait_until(
+            lambda: "Unfinished detail" in tts.calls, label="partial detail tapped"
+        )
+        assert tts.calls[-2:] == ["Partial detail sentence.", "Unfinished detail"]
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_new_run_failure_before_speaking_preserves_previous_continuation_point(
     base_settings: Settings,
 ) -> None:

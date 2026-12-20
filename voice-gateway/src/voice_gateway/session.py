@@ -56,6 +56,7 @@ log = logging.getLogger(__name__)
 
 
 GREETING_TEXT = "Hi, I'm your personal assistant. How can I help you?"
+RUN_FAILED_SPEECH = "Sorry, something went wrong before I could finish."
 # Voice-originated turns are marked so the agent can switch to spoken-style
 # replies (see workspace/soul.md "Voice turns"). Chat rendering hides this tag.
 VOICE_TURN_PREFIX = "[voice] "
@@ -78,7 +79,7 @@ class SessionTransport(Protocol):
 class _TTSJob:
     id: int
     text: str
-    kind: Literal["answer", "cue", "greeting", "offer"]
+    kind: Literal["answer", "cue", "greeting", "offer", "error"]
     generation: int
     sentence_id: int | None = None
 
@@ -1125,6 +1126,8 @@ class VoiceSession:
         )
         if event.failed:
             await self._send_error("The agent run failed before producing an answer.", recoverable=True)
+            if owned:
+                self._enqueue_tts(RUN_FAILED_SPEECH, "error")
         await self._emit_state()
         await self._emit_playback_state()
 
@@ -1529,7 +1532,7 @@ class VoiceSession:
     def _enqueue_tts(
         self,
         text: str,
-        kind: Literal["answer", "cue", "greeting", "offer"],
+        kind: Literal["answer", "cue", "greeting", "offer", "error"],
         *,
         sentence_id: int | None = None,
     ) -> None:
