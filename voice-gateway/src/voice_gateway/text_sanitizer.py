@@ -382,6 +382,15 @@ def _split_long_sentence(text: str, max_chars: int) -> list[str]:
     return pieces
 
 
+@dataclass(frozen=True)
+class SpokenChunk:
+    """One sanitized chunk plus its span in the chunker's raw input stream."""
+
+    text: str
+    start: int
+    end: int
+
+
 @dataclass
 class SpeechTextChunker:
     """Incrementally convert raw agent text into speakable sentence chunks."""
@@ -391,23 +400,54 @@ class SpeechTextChunker:
     _prose: str = field(default="", init=False, repr=False)
     _fence: _Fence | None = field(default=None, init=False, repr=False)
     _finished: bool = field(default=False, init=False, repr=False)
+    _stream_offset: int = field(default=0, init=False, repr=False)
+    _raw_offset: int = field(default=0, init=False, repr=False)
+    _prose_offset: int = field(default=0, init=False, repr=False)
+    _fence_offset: int = field(default=0, init=False, repr=False)
 
     def feed(self, delta: str) -> list[str]:
+        return [chunk.text for chunk in self.feed_spans(delta)]
+
+    def flush(self) -> list[str]:
+        return [chunk.text for chunk in self.flush_spans()]
+
+    def feed_spans(self, delta: str) -> list[SpokenChunk]:
         if self._finished:
             raise RuntimeError("chunker already flushed")
         if not delta:
             return []
-        self._raw += delta.replace("\r\n", "\n").replace("\r", "\n")
+        normalized = delta.replace("\r\n", "\n").replace("\r", "\n")
+        if not self._raw:
+            self._raw_offset = self._stream_offset
+        self._raw += normalized
+        self._stream_offset += len(normalized)
         return self._drain(final=False)
 
-    def flush(self) -> list[str]:
+    def flush_spans(self) -> list[SpokenChunk]:
         if self._finished:
             return []
         self._finished = True
         return self._drain(final=True)
 
-    def _drain(self, *, final: bool) -> list[str]:
-        emitted: list[str] = []
+    def _consume_raw(self, count: int) -> str:
+        consumed = self._raw[:count]
+        self._raw = self._raw[count:]
+        self._raw_offset += count
+        return consumed
+
+    def _move_raw_to_prose(self, count: int) -> None:
+        if count <= 0:
+            return
+        offset = self._raw_offset
+        moved = self._consume_raw(count)
+        if not moved:
+            return
+        if not self._prose:
+            self._prose_offset = offset
+        self._prose += moved
+
+    def _drain(self, *, final: bool) -> list[SpokenChunk]:
+        emitted: list[SpokenChunk] = []
         while True:
             if self._fence is not None:
                 if not self._consume_fence(final=final):
@@ -416,28 +456,35 @@ class SpeechTextChunker:
 
             match = _FENCE_OPEN_RE.search(self._raw)
             if match is not None:
-                prefix = self._raw[: match.start()]
-                self._raw = self._raw[match.end() :]
-                if prefix:
-                    self._prose += prefix
-                    emitted.extend(self._emit_prose(final=False))
+                prefix_len = match.start()
                 run = match.group(1)
+                opener_len = match.end() - match.start()
+                if prefix_len:
+                    self._move_raw_to_prose(prefix_len)
+                    emitted.extend(self._emit_prose(final=False))
+                fence_offset = self._raw_offset
+                self._consume_raw(opener_len)
                 self._fence = _Fence(char=run[0], length=len(run))
-                emitted.append(CODE_BLOCK_PHRASE)
+                self._fence_offset = fence_offset
+                emitted.append(
+                    SpokenChunk(
+                        CODE_BLOCK_PHRASE,
+                        fence_offset,
+                        fence_offset + opener_len,
+                    )
+                )
                 continue
 
             if final:
-                self._prose += self._raw
-                self._raw = ""
+                self._move_raw_to_prose(len(self._raw))
                 emitted.extend(self._emit_prose(final=True))
                 self._fence = None
                 break
 
             hold = self._partial_fence_hold()
-            safe = self._raw[: len(self._raw) - hold] if hold else self._raw
-            if safe:
-                self._prose += safe
-                self._raw = self._raw[len(safe) :]
+            safe_len = len(self._raw) - hold if hold else len(self._raw)
+            if safe_len:
+                self._move_raw_to_prose(safe_len)
                 emitted.extend(self._emit_prose(final=False))
             break
         return emitted
@@ -470,35 +517,57 @@ class SpeechTextChunker:
         if match is None or (match.end() == len(self._raw) and ends_without_newline and not final):
             if not final:
                 return False
-            self._raw = ""
+            self._consume_raw(len(self._raw))
             self._fence = None
             return True
-        self._raw = self._raw[match.end() :]
+        self._consume_raw(match.end())
         self._fence = None
         return True
 
-    def _emit_prose(self, *, final: bool) -> list[str]:
-        emitted: list[str] = []
+    def _emit_prose(self, *, final: bool) -> list[SpokenChunk]:
+        emitted: list[SpokenChunk] = []
         while True:
             decision = _find_unprotected_boundary(self._prose, final=final)
             if decision is None:
                 if final and self._prose.strip():
-                    raw = self._prose.strip()
+                    segment = self._prose
+                    raw = segment.strip()
+                    lead = len(segment) - len(segment.lstrip())
+                    start = self._prose_offset + lead
                     self._prose = ""
-                    emitted.extend(self._sanitize_and_split(raw))
+                    self._prose_offset += len(segment)
+                    emitted.extend(self._sanitize_and_split(raw, start))
                 break
             cut_end, consume_to = decision
-            raw = self._prose[:cut_end].strip()
+            segment = self._prose[:cut_end]
+            raw = segment.strip()
+            start = self._prose_offset + (len(segment) - len(segment.lstrip()))
             self._prose = self._prose[consume_to:]
+            self._prose_offset += consume_to
             if raw:
-                emitted.extend(self._sanitize_and_split(raw))
+                emitted.extend(self._sanitize_and_split(raw, start))
         return emitted
 
-    def _sanitize_and_split(self, raw: str) -> list[str]:
+    def _sanitize_and_split(self, raw: str, raw_start: int) -> list[SpokenChunk]:
         sanitized = _sanitize_inline(raw)
         if not _HAS_WORD_RE.search(sanitized):
             return []
-        return _split_long_sentence(sanitized, self.max_chunk_chars)
+        pieces = _split_long_sentence(sanitized, self.max_chunk_chars)
+        if not pieces:
+            return []
+        raw_end = raw_start + len(raw)
+        if len(pieces) == 1 or not sanitized:
+            return [SpokenChunk(pieces[0], raw_start, raw_end)]
+        # Long sentences are split on sanitized text; map sub-pieces across the
+        # raw span proportionally so each chunk still carries a stable origin.
+        chunks: list[SpokenChunk] = []
+        consumed = 0
+        for index, piece in enumerate(pieces):
+            start = raw_start if index == 0 else raw_start + (len(raw) * consumed) // len(sanitized)
+            consumed += len(piece)
+            end = raw_end if index == len(pieces) - 1 else raw_start + (len(raw) * consumed) // len(sanitized)
+            chunks.append(SpokenChunk(piece, min(start, raw_end), max(start, min(end, raw_end))))
+        return chunks
 
 
 def count_spoken_words(text: str) -> int:

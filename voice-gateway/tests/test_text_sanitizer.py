@@ -157,6 +157,31 @@ def test_long_sentence_is_bounded_and_prefers_clause_breaks() -> None:
     assert " ".join(pieces) == sanitize_text(raw)
 
 
+def test_chunker_spans_point_into_raw_input() -> None:
+    chunker = SpeechTextChunker()
+    raw = (
+        " First sentence here. Second sentence.\n"
+        "```python\nsecret()\n```\n"
+        "After code."
+    )
+    chunks = []
+    for index in range(0, len(raw), 5):
+        chunks.extend(chunker.feed_spans(raw[index : index + 5]))
+    chunks.extend(chunker.flush_spans())
+    assert [chunk.text for chunk in chunks] == [
+        "First sentence here.",
+        "Second sentence.",
+        CODE_BLOCK_PHRASE,
+        "After code.",
+    ]
+    assert raw[chunks[0].start : chunks[0].end] == "First sentence here."
+    assert raw[chunks[1].start : chunks[1].end] == "Second sentence."
+    assert chunks[2].start == raw.index("```python")
+    assert raw[chunks[3].start : chunks[3].end] == "After code."
+    for chunk in chunks:
+        assert 0 <= chunk.start <= chunk.end <= len(raw)
+
+
 def test_count_spoken_words_ignores_punctuation_only_tokens() -> None:
     from voice_gateway.text_sanitizer import count_spoken_words
 
