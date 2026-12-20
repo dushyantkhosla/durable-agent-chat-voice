@@ -16,7 +16,7 @@ import { CodemodeSandbox } from '@earendil-works/pi-codemode';
 import { createCodemodeExtension } from '@earendil-works/pi-durable/codemode';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
-import { CodingTools, createReadTool } from '@earendil-works/pi-durable/tools';
+import { CodingTools, createBashTool, createReadTool } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
 import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
 import { loadWorkspaceExtensions } from './loader';
@@ -113,6 +113,15 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     workspaceDir: WORKSPACE_DIR,
     readMemorySnapshot: (input: PromptInput, context: Context) => input.read.snapshot(MemoryDoc, context)
   });
+  // Same-name registration in this later-installed extension wins over the
+  // CodingTools copy, so augment bash's stock description with this image's
+  // constraint instead of letting the model discover it via a failed call.
+  const bashTool = createBashTool();
+  const bashToolWithEnvNote = {
+    ...bashTool,
+    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`python\` tool for Python code and \`codemode\` for JavaScript.`
+  };
+
   const coreExtension = defineExtension({
     name: 'agent-core',
     sections: promptAssembly.sections.map((promptSection) =>
@@ -124,6 +133,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
       createPythonTool(),
       // Read-only file inspection helper marked replay-safe; bash/write/edit stay unsafe.
       { ...createReadTool(), replay: 'safe' as const },
+      bashToolWithEnvNote,
       list_artifacts,
       reload_harness
     ]
