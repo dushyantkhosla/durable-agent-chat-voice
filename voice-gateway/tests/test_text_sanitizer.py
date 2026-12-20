@@ -37,6 +37,16 @@ def test_inline_code_paths_urls_and_markdown_are_sanitized() -> None:
     assert "Done!" in spoken
 
 
+def test_inline_code_commands_flags_and_multi_word_snippets_are_summarized() -> None:
+    raw = "It is a thin wrapper around `wc -w` and stops on `-e` failures."
+    spoken = sanitize_text(raw)
+    assert "wc -w" not in spoken
+    assert "-e" not in spoken
+    assert spoken == (
+        "It is a thin wrapper around a code reference and stops on a code reference failures."
+    )
+
+
 def test_bare_snake_case_code_identifiers_in_prose_are_not_spoken() -> None:
     raw = "The script calls load_rows before printing, and c_to_f returns the value."
     spoken = sanitize_text(raw)

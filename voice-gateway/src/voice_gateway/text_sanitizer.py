@@ -90,7 +90,7 @@ def _inline_code_replacement(code: str) -> str:
         return "a file"
     if re.search(r"[(){}\[\]<>=;:|&$*#@`\\]|_{1,}|[a-z][A-Z]|\w+\(\)", inner):
         return "a code reference"
-    if len(inner.split()) <= 4 and all(re.fullmatch(r"[\w'’\-]+", word) for word in inner.split()):
+    if re.fullmatch(r"[A-Za-z][A-Za-z'’]*", inner):
         return inner
     return "a code reference"
 
