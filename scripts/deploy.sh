@@ -38,6 +38,18 @@ prompt_default() {
   printf -v "$var" '%s' "$answer"
 }
 
+provider_key_var() {
+  # provider_key_var PROVIDER -> env var holding that provider's API key (or empty).
+  case "$1" in
+    openai) echo OPENAI_API_KEY ;;
+    anthropic) echo ANTHROPIC_API_KEY ;;
+    opencode-go) echo OPENCODE_API_KEY ;;
+    openrouter) echo OPENROUTER_API_KEY ;;
+    deepseek) echo DEEPSEEK_API_KEY ;;
+    *) echo "" ;;
+  esac
+}
+
 prompt_secret() {
   # prompt_secret VAR "Label" — hidden input, no echo.
   local var="$1" label="$2" answer
@@ -75,8 +87,19 @@ if [ ! -f .env ]; then
     set_env MODEL_PROVIDER "$PROVIDER"
     prompt_default MODEL_ID "MODEL_ID" "$DEFAULT_MODEL"
     set_env MODEL_ID "$MODEL_ID"
-    prompt_secret API_KEY "${KEY_VAR} for ${PROVIDER}"
-    if [ -n "$API_KEY" ]; then set_env "$KEY_VAR" "$API_KEY"; fi
+    # Provider key: prefer the host environment (compose interpolation reads
+    # it directly — nothing is written to .env). Only fall back to prompting
+    # for a paste-to-store value when it is not set in the environment.
+    if [ -n "${!KEY_VAR:-}" ]; then
+      echo "${KEY_VAR} detected in your environment — compose will read it directly (not written to .env)."
+    else
+      prompt_secret API_KEY "${KEY_VAR} is not set in your environment. Paste it to store in .env, or press Enter to skip"
+      if [ -n "$API_KEY" ]; then
+        set_env "$KEY_VAR" "$API_KEY"
+      else
+        echo "Skipped — export ${KEY_VAR}=... in your shell before deploying (preflight below will remind you)."
+      fi
+    fi
 
     prompt_default AGENT_NAME_VALUE "AGENT_NAME" "Assistant"
     set_env AGENT_NAME "$AGENT_NAME_VALUE"
@@ -105,6 +128,25 @@ if [ ! -f .env ]; then
     echo "Re-run with the .env edited by hand any time; deploy never overwrites an existing .env."
   else
     echo "No tty for interactive setup: edit .env (set PWA_AUTH_TOKEN + provider key/model), then re-run." >&2
+    exit 1
+  fi
+fi
+
+# --- Provider-key preflight (every run) ------------------------------------
+# OK if the key is in the host environment (compose reads it directly) or in
+# .env. Otherwise fail here with instructions instead of deploying broken.
+PREFLIGHT_PROVIDER=$(grep -E '^MODEL_PROVIDER=' .env | tail -1 | cut -d= -f2-)
+PREFLIGHT_KEY_VAR=$(provider_key_var "$PREFLIGHT_PROVIDER")
+if [ -n "$PREFLIGHT_KEY_VAR" ]; then
+  if [ -n "${!PREFLIGHT_KEY_VAR:-}" ]; then
+    echo "${PREFLIGHT_KEY_VAR} detected in environment — using it directly (not read from .env)."
+  elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
+    echo "${PREFLIGHT_KEY_VAR} found in .env."
+  else
+    echo "${PREFLIGHT_KEY_VAR} not found in your environment or .env." >&2
+    echo "Fix either way, then re-run deploy:" >&2
+    echo "  export ${PREFLIGHT_KEY_VAR}=<your key>   # read by compose directly, nothing stored" >&2
+    echo "  # or add ${PREFLIGHT_KEY_VAR}=<your key> to .env" >&2
     exit 1
   fi
 fi
