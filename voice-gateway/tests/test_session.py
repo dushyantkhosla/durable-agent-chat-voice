@@ -240,6 +240,35 @@ async def test_voice_reply_speaks_only_gist_and_stores_detail_silently(base_sett
         await close_session(session, transport, task)
 
 
+async def test_split_marker_across_session_deltas_never_reaches_tts(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        parts = ["The gist sentence here.\n[[voice-", "detail]]\n", "The detail sentence here."]
+        raw = "".join(parts)
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        for part in parts:
+            bridge.push(TextDelta(run_key="run-1", delta=part, generation="gen-1"))
+            await asyncio.sleep(0.01)
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 1,
+            label="split marker gist",
+        )
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["The gist sentence here."]
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("The detail sentence here."), section="detail"
+        )
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_markerless_reply_under_ceiling_speaks_all_without_continuation(base_settings: Settings) -> None:
     bridge = ManualBridge()
     session, transport, task, bridge, stt, tts = await start_session(
