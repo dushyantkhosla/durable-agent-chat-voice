@@ -22,4 +22,95 @@ describe('splitVoiceReply', () => {
     assert.equal(sections.gist, 'I fixed it. Tests pass.');
     assert.equal(sections.detail, 'I changed `parser.py`.');
   });
+
+  it('treats a marker inside fenced code as code content, not a boundary', () => {
+    const raw = [
+      'Before the code.',
+      '```markdown',
+      '[[voice-detail]]',
+      'still code',
+      '```',
+      'After the code.',
+      '[[voice-detail]]',
+      'Detail text.'
+    ].join('\n');
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, true);
+    assert.equal(
+      sections.gist,
+      [
+        'Before the code.',
+        '```markdown',
+        '[[voice-detail]]',
+        'still code',
+        '```',
+        'After the code.'
+      ].join('\n')
+    );
+    assert.equal(sections.detail, 'Detail text.');
+  });
+
+  it('is markerless when the only marker sits inside a code fence', () => {
+    const raw = ['Before.', '```', '[[voice-detail]]', '```', 'After.'].join('\n');
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, false);
+    assert.equal(sections.gist, null);
+    assert.equal(sections.detail, raw);
+  });
+
+  it('hides later marker lines after the boundary', () => {
+    const raw = [
+      'Gist one.',
+      '[[voice-detail]]',
+      'Detail one.',
+      '[[voice-detail]]',
+      'Detail two.'
+    ].join('\n');
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, true);
+    assert.equal(sections.gist, 'Gist one.');
+    assert.equal(sections.detail, 'Detail one.\nDetail two.');
+  });
+
+  it('hides marker lines and has no gist when the marker comes first', () => {
+    const raw = [
+      '[[voice-detail]]',
+      'First detail.',
+      '  [[voice-detail]]  ',
+      'Second detail.'
+    ].join('\n');
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, true);
+    assert.equal(sections.gist, null);
+    assert.equal(sections.detail, 'First detail.\nSecond detail.');
+  });
+
+  it('drops a trailing partial marker at end of text while streaming', () => {
+    const sections = splitVoiceReply('All done here.\n[[voice-det');
+    assert.equal(sections.hasMarker, false);
+    assert.equal(sections.gist, null);
+    assert.equal(sections.detail, 'All done here.\n');
+  });
+
+  it('keeps a partial marker that ended with a newline as ordinary text', () => {
+    const raw = 'All done here.\n[[voice-det\nNext line.';
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, false);
+    assert.equal(sections.detail, raw);
+  });
+
+  it('treats a trailing full marker line at end of text as a boundary', () => {
+    const sections = splitVoiceReply('All done here.\n[[voice-detail]]');
+    assert.equal(sections.hasMarker, true);
+    assert.equal(sections.gist, 'All done here.');
+    assert.equal(sections.detail, '');
+  });
+
+  it('accepts CRLF and surrounding whitespace on a marker line', () => {
+    const raw = 'Spoken gist here.\r\n  [[voice-detail]]  \r\nDetail sentence here.';
+    const sections = splitVoiceReply(raw);
+    assert.equal(sections.hasMarker, true);
+    assert.equal(sections.gist, 'Spoken gist here.');
+    assert.equal(sections.detail, 'Detail sentence here.');
+  });
 });

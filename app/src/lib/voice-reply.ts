@@ -35,11 +35,88 @@ function stripBoundaryNewlines(text: string): string {
   return text.replace(/^[\r\n]+/, '').replace(/[\r\n]+$/, '');
 }
 
+type FenceMark = { char: string; length: number };
+type FenceStage = 'leading' | 'chars' | 'info' | 'prose' | 'invalid' | 'trailing';
+
+// Mirrors voice-gateway's SpokenReplyStream fence tracker so Chat and speech
+// agree on which marker lines are code content.
+class FenceTracker {
+  inFence: FenceMark | null = null;
+  private stage: FenceStage = 'leading';
+  private char: string | null = null;
+  private count = 0;
+  private indent = 0;
+  private open: FenceMark | null = null;
+
+  resetLine(): void {
+    this.stage = 'leading';
+    this.char = null;
+    this.count = 0;
+    this.indent = 0;
+    this.open = null;
+  }
+
+  track(ch: string): void {
+    if (this.inFence === null) {
+      if (this.stage === 'leading') {
+        if ((ch === ' ' || ch === '\t') && this.indent < 3) this.indent += 1;
+        else if (ch === '`' || ch === '~') {
+          this.stage = 'chars';
+          this.char = ch;
+          this.count = 1;
+        } else this.stage = 'prose';
+      } else if (this.stage === 'chars') {
+        if (ch === this.char) this.count += 1;
+        else if (this.count >= 3 && this.char !== null) {
+          this.open = { char: this.char, length: this.count };
+          this.stage = 'info';
+        } else this.stage = 'prose';
+      }
+      return;
+    }
+
+    const fence = this.inFence;
+    if (this.stage === 'leading') {
+      if ((ch === ' ' || ch === '\t') && this.indent < 3) this.indent += 1;
+      else if (ch === fence.char) {
+        this.stage = 'chars';
+        this.char = fence.char;
+        this.count = 1;
+      } else this.stage = 'invalid';
+    } else if (this.stage === 'chars') {
+      if (ch === fence.char) this.count += 1;
+      else if (ch === ' ' || ch === '\t') {
+        if (this.count >= fence.length) this.stage = 'trailing';
+        else this.stage = 'invalid';
+      } else this.stage = 'invalid';
+    } else if (this.stage === 'trailing') {
+      if (ch !== ' ' && ch !== '\t') this.stage = 'invalid';
+    }
+  }
+
+  newline(): void {
+    if (this.inFence === null) {
+      if (this.stage === 'chars' && this.char !== null && this.count >= 3) {
+        this.inFence = { char: this.char, length: this.count };
+      } else if (this.open !== null) {
+        this.inFence = this.open;
+      }
+    } else if (
+      (this.stage === 'chars' || this.stage === 'trailing') &&
+      this.count >= this.inFence.length
+    ) {
+      this.inFence = null;
+    }
+    this.resetLine();
+  }
+}
+
 export function splitVoiceReply(text: string): VoiceReplySections {
   if (!text) return { hasMarker: false, gist: null, detail: '' };
 
   const before: string[] = [];
   const after: string[] = [];
+  const fence = new FenceTracker();
   let hasMarker = false;
   let boundarySeen = false;
 
@@ -49,15 +126,28 @@ export function splitVoiceReply(text: string): VoiceReplySections {
     const lineEnd = newline === -1 ? text.length : newline + 1;
     const rawLine = text.slice(pos, lineEnd);
     pos = lineEnd;
-    const content = rawLine.endsWith('\n') ? rawLine.slice(0, -1) : rawLine;
-    const status = candidateStatus(content);
+    const hasNewline = rawLine.endsWith('\n');
+    const content = hasNewline ? rawLine.slice(0, -1) : rawLine;
+    const outsideFence = fence.inFence === null;
+    for (const ch of content) fence.track(ch);
+
+    const status = outsideFence ? candidateStatus(content) : 'no';
     if (status === 'exact') {
       hasMarker = true;
-      if (!boundarySeen) boundarySeen = true;
+      boundarySeen = true;
+      fence.resetLine();
       continue;
     }
+    if (outsideFence && !hasNewline && status === 'prefix' && content.trim() !== '') {
+      // Trailing partial marker at end of text: hold it hidden while streaming.
+      fence.resetLine();
+      continue;
+    }
+
     if (!boundarySeen) before.push(rawLine);
     else after.push(rawLine);
+    if (hasNewline) fence.newline();
+    else fence.resetLine();
   }
 
   if (!hasMarker) {
