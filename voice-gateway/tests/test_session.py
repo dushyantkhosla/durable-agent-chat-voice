@@ -240,6 +240,148 @@ async def test_voice_reply_speaks_only_gist_and_stores_detail_silently(base_sett
         await close_session(session, transport, task)
 
 
+async def test_markerless_reply_under_ceiling_speaks_all_without_continuation(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Short answer."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = "Short answer here. Second short sentence."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 2, label="all speech")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Short answer here.", "Second short sentence."]
+        assert session.continuation_point is None
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_markerless_reply_over_ceiling_sets_continuation_at_next_sentence(base_settings: Settings) -> None:
+    settings = replace(base_settings, max_spoken_words=4, speech_budget_offer_text="Want me to go on?")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["Long answer."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = "First sentence here. Second sentence here. Third sentence here."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 2, label="capped speech")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["First sentence here.", "Want me to go on?"]
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Second sentence here."), section="gist"
+        )
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_ceiling_cut_inside_gist_keeps_point_inside_gist_after_marker(base_settings: Settings) -> None:
+    settings = replace(base_settings, max_spoken_words=4, speech_budget_offer_text="Want me to go on?")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["Long gist."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "First sentence here. Second sentence here. Third sentence here.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail starts here. More detail."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 2, label="capped gist")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["First sentence here.", "Want me to go on?"]
+        assert not any("Detail starts" in call for call in tts.calls)
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Second sentence here."), section="gist"
+        )
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_empty_gist_falls_back_to_speaking_detail_under_ceiling(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Marker first."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = f"\n{VOICE_DETAIL_MARKER}\nDetail first sentence. Detail second sentence."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 2, label="fallback speech")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Detail first sentence.", "Detail second sentence."]
+        assert not any(VOICE_DETAIL_MARKER in call for call in tts.calls)
+        assert session.continuation_point is None
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_empty_gist_fallback_detail_over_ceiling_sets_point_in_detail(base_settings: Settings) -> None:
+    settings = replace(base_settings, max_spoken_words=3, speech_budget_offer_text="Want me to go on?")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings, transcripts=["Marker first."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = f"{VOICE_DETAIL_MARKER}\nFirst detail sentence. Second detail sentence."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 2, label="fallback cap")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["First detail sentence.", "Want me to go on?"]
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Second detail sentence."), section="detail"
+        )
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_empty_detail_after_marker_leaves_no_continuation_point(base_settings: Settings) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Gist only."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = f"Gist sentence here.\n{VOICE_DETAIL_MARKER}\n"
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 1, label="gist speech")
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Gist sentence here."]
+        assert not any(VOICE_DETAIL_MARKER in call for call in tts.calls)
+        assert session.continuation_point is None
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_text_turns_are_never_spoken_and_share_memory(base_settings: Settings) -> None:
     session, transport, task, bridge, stt, tts = await start_session(base_settings)
     try:
