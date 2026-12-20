@@ -8,6 +8,8 @@
     Check,
     ChevronDown,
     Download,
+    Eye,
+    EyeOff,
     FileText,
     GitFork,
     LoaderCircle,
@@ -95,6 +97,19 @@
   let artifactsOpen = $state(false);
   let artifactsLoading = $state(false);
   let memoryOpen = $state(false);
+  // Tool calls, results, and reasoning are noise for most turns: hidden by
+  // default, toggleable (and persisted) from the header dropdown.
+  const SHOW_TOOL_DETAILS_KEY = 'agent.chat.showToolDetails';
+  let showToolDetails = $state(false);
+
+  function toggleToolDetails() {
+    showToolDetails = !showToolDetails;
+    try {
+      localStorage.setItem(SHOW_TOOL_DETAILS_KEY, showToolDetails ? '1' : '0');
+    } catch {
+      // Storage unavailable; choice still applies for this session.
+    }
+  }
 
   let eventSource: EventSource | null = null;
 
@@ -144,6 +159,11 @@
   });
 
   onMount(() => {
+    try {
+      showToolDetails = localStorage.getItem(SHOW_TOOL_DETAILS_KEY) === '1';
+    } catch {
+      showToolDetails = false;
+    }
     void bootstrap();
     return () => closeStream();
   });
@@ -500,7 +520,7 @@
   {@const thinking = messageThinking(message)}
   {@const calls = toolCalls(message)}
   <div class="min-w-0 space-y-2">
-    {#if thinking}
+    {#if showToolDetails && thinking}
       <details class="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
         <summary class="cursor-pointer select-none font-medium">Reasoning</summary>
         <div class="mt-2 whitespace-pre-wrap font-mono text-[11px] leading-relaxed">{thinking}</div>
@@ -527,7 +547,7 @@
         <Markdown content={reply.detail} />
       </div>
     {/if}
-    {#if calls.length > 0}
+    {#if showToolDetails && calls.length > 0}
       <div class="flex flex-wrap gap-1.5">
         {#each calls as call, index (index)}
           <div class="max-w-full rounded-md border bg-muted/50 px-2 py-1 font-mono text-[11px]">
@@ -586,15 +606,18 @@
       </div>
     </div>
   {:else if message?.role === 'assistant'}
-    <div class="flex gap-2.5">
-      <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-        <Bot class="h-3.5 w-3.5" />
+    {#if showToolDetails || messageText(message) || message.errorMessage || (!messageThinking(message) && toolCalls(message).length === 0)}
+      <div class="flex gap-2.5">
+        <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+          <Bot class="h-3.5 w-3.5" />
+        </div>
+        <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
+          {@render assistantMessage(message, false)}
+        </div>
       </div>
-      <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
-        {@render assistantMessage(message, false)}
-      </div>
-    </div>
+    {/if}
   {:else if message?.role === 'toolResult'}
+    {#if showToolDetails || message.isError}
     <div class="ml-9 max-w-[88%]">
       <details class={cn('rounded-lg border bg-muted/30 px-3 py-2 text-xs', message.isError && 'border-destructive/40 bg-destructive/5')}>
         <summary class="flex cursor-pointer select-none items-center gap-2 font-mono text-[11px] text-muted-foreground">
@@ -608,6 +631,7 @@
         <pre class="scroll-thin mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px]">{toolResultText(message)}</pre>
       </details>
     </div>
+    {/if}
   {:else}
     <div class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
       {entry.kind}
@@ -811,6 +835,17 @@
             </DropdownMenuItem>
           {/each}
           <DropdownMenuSeparator />
+          {@const ToolDetailsIcon = showToolDetails ? EyeOff : Eye}
+          <DropdownMenuItem onSelect={toggleToolDetails}>
+            <ToolDetailsIcon class="h-4 w-4" />
+            <span class="flex-1">
+              {showToolDetails ? 'Hide tool calls & thinking' : 'Show tool calls & thinking'}
+            </span>
+            {#if showToolDetails}
+              <Check class="h-3.5 w-3.5 text-muted-foreground" />
+            {/if}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => void logout()}>
             <LogOut class="h-4 w-4" /> Sign out
           </DropdownMenuItem>
@@ -898,7 +933,7 @@
             {@render renderEntry(entry)}
           {/each}
 
-          {#if liveTools.length > 0}
+          {#if showToolDetails && liveTools.length > 0}
             <div class="ml-9 max-w-[88%] rounded-xl border bg-muted/30 p-3">
               <div class="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <Sparkles class="h-3.5 w-3.5" /> Tool activity
@@ -940,7 +975,7 @@
             {/if}
           {/if}
 
-          {#if busy && !liveMessage && liveTools.length === 0}
+          {#if busy && !liveMessage && (liveTools.length === 0 || !showToolDetails)}
             <div class="flex gap-2.5">
               <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
                 <Bot class="h-3.5 w-3.5" />
