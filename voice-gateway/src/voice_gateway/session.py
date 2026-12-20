@@ -722,6 +722,7 @@ class VoiceSession:
             await self._emit_playback_state()
             return
         if sentences:
+            await self._flush_old_answer_playback_for_new_answer()
             self._drop_pending_cues()
             self._speak_answer_chunks(sentences)
             await self._emit_state()
@@ -741,6 +742,7 @@ class VoiceSession:
             and not self.playback_paused
             and not muted
         ):
+            await self._flush_old_answer_playback_for_new_answer()
             self._speak_answer_chunks(sentences)
         if self.resume_playback is None and not muted:
             self._sync_detail_continuation()
@@ -804,6 +806,16 @@ class VoiceSession:
                     self.last_completed_sentence_id = None
                     self.active_sentence_id = None
             self._enqueue_tts(chunk.text, "answer", sentence_id=chunk.id)
+
+    async def _flush_old_answer_playback_for_new_answer(self) -> None:
+        """Stop an active continuation of an older answer before a new reply speaks."""
+        if (
+            self.reply_id is not None
+            and self.active_answer_id is not None
+            and self.active_answer_id != self.reply_id
+            and self.continuation_playback_active
+        ):
+            await self._flush_output("answer", reset_chunker=False)
 
     def _continuation_available(self) -> bool:
         return self.continuation_point is not None or self.continuation_playback_active
