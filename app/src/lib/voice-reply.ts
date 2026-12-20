@@ -3,7 +3,7 @@
 // and the voice screen hide it when displaying the message.
 
 export const VOICE_DETAIL_MARKER = '[[voice-detail]]';
-const VOICE_TAG_LINE = '[[voice]]';
+export const VOICE_TAG_LINE = '[[voice]]';
 
 export type VoiceReplySections = {
   /** True when the reply contains a boundary marker outside fenced code. */
@@ -14,7 +14,7 @@ export type VoiceReplySections = {
   detail: string;
 };
 
-function candidateStatus(line: string): 'prefix' | 'exact' | 'hidden' | 'no' {
+export function markerStatus(line: string): 'prefix' | 'exact' | 'hidden' | 'no' {
   let index = 0;
   while (index < line.length && (line[index] === ' ' || line[index] === '\t')) index += 1;
   const rest = line.slice(index);
@@ -142,7 +142,7 @@ export function splitVoiceReply(text: string): VoiceReplySections {
     const outsideFence = fence.inFence === null;
     for (const ch of content) fence.track(ch);
 
-    const status = outsideFence ? candidateStatus(content) : 'no';
+    const status = outsideFence ? markerStatus(content) : 'no';
     if (status === 'exact') {
       hasMarker = true;
       boundarySeen = true;

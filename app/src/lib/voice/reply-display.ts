@@ -7,7 +7,7 @@
 // re-segmenting the text client-side. The marker constant is shared so the two
 // renderers cannot drift.
 
-import { VOICE_DETAIL_MARKER } from '../voice-reply.ts';
+import { VOICE_DETAIL_MARKER, markerStatus } from '../voice-reply.ts';
 
 export { VOICE_DETAIL_MARKER };
 
@@ -63,36 +63,6 @@ function isFenceCloser(line: string, fence: Fence): boolean {
   const trimmed = line.replace(/\r$/, '');
   const escaped = fence.char === '`' ? '`' : '~';
   return new RegExp(`^[ \\t]{0,3}${escaped}{${fence.length},}[ \\t]*$`).test(trimmed);
-}
-
-const VOICE_TAG_LINE = '[[voice]]';
-
-function markerStatus(line: string): 'exact' | 'hidden' | 'prefix' | 'no' {
-  let index = 0;
-  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) index++;
-  const rest = line.slice(index);
-  if (rest === '') return 'prefix';
-  if (rest === VOICE_DETAIL_MARKER) return 'exact';
-  if (rest === VOICE_TAG_LINE) return 'hidden';
-  if (rest.length < VOICE_DETAIL_MARKER.length && VOICE_DETAIL_MARKER.startsWith(rest)) {
-    return 'prefix';
-  }
-  if (rest.length < VOICE_TAG_LINE.length && VOICE_TAG_LINE.startsWith(rest)) {
-    return 'prefix';
-  }
-  if (
-    rest.startsWith(VOICE_DETAIL_MARKER) &&
-    /^[ \t\r]*$/.test(rest.slice(VOICE_DETAIL_MARKER.length))
-  ) {
-    return 'exact';
-  }
-  if (
-    rest.startsWith(VOICE_TAG_LINE) &&
-    /^[ \t\r]*$/.test(rest.slice(VOICE_TAG_LINE.length))
-  ) {
-    return 'hidden';
-  }
-  return 'no';
 }
 
 function maskLine(chars: string[], start: number, end: number): void {

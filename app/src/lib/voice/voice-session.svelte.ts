@@ -8,6 +8,10 @@
  * level, playback level) and calls connect/retry.
  */
 
+import type { VoiceSentenceSection, VoiceSentenceSpan } from './reply-display.ts';
+
+export { type VoiceSentenceSection, type VoiceSentenceSpan };
+
 export type VoiceStatus =
   | 'idle'
   | 'connecting'
@@ -20,14 +24,6 @@ export type VoiceStatus =
 
 export type CaptureMode = 'ptt' | 'hands-free';
 
-export type VoiceSentenceSection = 'gist' | 'detail';
-
-export type VoiceSentenceSpan = {
-  id: number;
-  raw_start: number;
-  raw_end: number;
-  section: VoiceSentenceSection;
-};
 
 export type VoiceAnswer = {
   replyId: string;
