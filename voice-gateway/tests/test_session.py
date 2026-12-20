@@ -1851,6 +1851,218 @@ async def test_spoken_stop_phrase_pauses_playback_without_abort_or_model_turn(
         await close_session(session, transport, task)
 
 
+async def test_spoken_stop_during_generation_with_preserved_point_aborts_and_submits(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "Another question.", "stop"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        first_raw = (
+            "First gist.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail one. First detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=first_raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=first_raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="first gist spoken")
+        await _drain_audio(session, transport)
+        old_point = ContinuationPoint(
+            offset=first_raw.index("First detail one."), section="detail"
+        )
+        assert session.continuation_point == old_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 2, label="second submission")
+        bridge.push(RunStarted(run_key="run-2", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-1"))
+        await asyncio.sleep(0.05)
+        # The new run is generating before any speech: the old point is kept.
+        assert session.continuation_point == old_point
+        assert session.active_answer_id == "run-1"
+        assert session.output_active is False
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 3, label="stop turn submitted")
+        await asyncio.sleep(0.05)
+
+        assert bridge.aborts == [1]
+        assert bridge.submissions[-1] == {
+            "content": f"{VOICE_TURN_PREFIX}stop",
+            "when_busy": None,
+        }
+        assert bridge.recorded_turns == []
+        assert not any(
+            f.get("reason") == "pause" for f in transport.json_frames("stop_audio")
+        )
+        assert session.playback_paused is False
+        assert session.continuation_point == old_point
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_spoken_stop_during_generation_with_preserved_point_steers_in_steer_mode(
+    base_settings: Settings,
+) -> None:
+    settings = replace(base_settings, barge_in_mode="steer")
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        settings,
+        transcripts=["Explain the fix.", "Another question.", "wait"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        first_raw = (
+            "First gist.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail one."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=first_raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=first_raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="first gist spoken")
+        await _drain_audio(session, transport)
+        old_point = ContinuationPoint(
+            offset=first_raw.index("First detail one."), section="detail"
+        )
+        assert session.continuation_point == old_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 2, label="second submission")
+        bridge.push(RunStarted(run_key="run-2", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-1"))
+        await asyncio.sleep(0.05)
+        assert session.continuation_point == old_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 3, label="stop steered")
+        await asyncio.sleep(0.05)
+
+        assert bridge.aborts == []
+        assert bridge.submissions[-1] == {
+            "content": f"{VOICE_TURN_PREFIX}wait",
+            "when_busy": "steer",
+        }
+        assert bridge.recorded_turns == []
+        assert not any(
+            f.get("reason") == "pause" for f in transport.json_frames("stop_audio")
+        )
+        assert session.playback_paused is False
+        assert session.continuation_point == old_point
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_substantive_barge_in_during_generation_with_preserved_point_aborts_and_submits(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "Another question.", "Actually answer this instead."],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        first_raw = (
+            "First gist.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "First detail one."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=first_raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=first_raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="first gist spoken")
+        await _drain_audio(session, transport)
+        old_point = ContinuationPoint(
+            offset=first_raw.index("First detail one."), section="detail"
+        )
+        assert session.continuation_point == old_point
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 2, label="second submission")
+        bridge.push(RunStarted(run_key="run-2", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-2", generation="gen-1"))
+        await asyncio.sleep(0.05)
+
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 3, label="barge-in submitted")
+        await asyncio.sleep(0.05)
+
+        assert bridge.aborts == [1]
+        assert bridge.submissions[-1] == {
+            "content": f"{VOICE_TURN_PREFIX}Actually answer this instead.",
+            "when_busy": None,
+        }
+        assert bridge.recorded_turns == []
+        assert session.continuation_point == old_point
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_spoken_stop_during_resumed_playback_pauses_and_keeps_point(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings,
+        transcripts=["Explain the fix.", "go on", "wait"],
+        bridge=bridge,  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="first submission")
+        raw = (
+            "Gist here.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
+        await _drain_audio(session, transport)
+        detail_point = ContinuationPoint(
+            offset=raw.index("Detail one."), section="detail"
+        )
+        assert session.continuation_point == detail_point
+
+        await speak(transport)
+        await wait_until(lambda: len(tts.calls) >= 3, label="resumed detail playback")
+        assert session.output_active is True
+
+        await speak(transport)
+        await wait_until(
+            lambda: any(
+                f.get("reason") == "pause" for f in transport.json_frames("stop_audio")
+            ),
+            label="resumed playback paused",
+        )
+        await wait_until(lambda: len(bridge.recorded_turns) == 2, label="stop recorded")
+        await asyncio.sleep(0.05)
+
+        assert [turn.text for turn in bridge.recorded_turns] == ["go on", "wait"]
+        assert session.playback_paused is True
+        assert session.continuation_point == detail_point
+        assert bridge.aborts == []
+        assert len(bridge.submissions) == 1
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_tap_sentence_speaks_from_sentence_and_moves_continuation_point(
     base_settings: Settings,
 ) -> None:

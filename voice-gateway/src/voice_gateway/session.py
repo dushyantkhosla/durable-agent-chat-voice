@@ -828,6 +828,14 @@ class VoiceSession:
             and bool(self._active_sentences())
         )
 
+    def _playback_active(self) -> bool:
+        """True while answer audio is actually queued or sounding.
+
+        A stored Continuation point alone is not active playback: a new run
+        may be generating while the previous answer's point is preserved.
+        """
+        return self.output_active or self._answer_playback_active()
+
     def _finish_continuation_stretch(self) -> None:
         self.resume_playback = None
         self.continuation_playback_active = False
@@ -1003,7 +1011,7 @@ class VoiceSession:
         await self._emit_playback_state()
 
     async def _handle_pause_playback(self) -> None:
-        if not self.output_active and not self._answer_playback_active():
+        if not self._playback_active():
             return
         self._pin_point_to_unspoken()
         await self._pause_output()
@@ -1332,9 +1340,7 @@ class VoiceSession:
             if is_continuation_phrase(text) and self._continuation_available():
                 self._deferred_onset = False
                 await self._handle_continuation(text)
-            elif is_stop_phrase(text) and (
-                self._continuation_available() or self._answer_playback_active()
-            ):
+            elif is_stop_phrase(text) and self._playback_active():
                 self._deferred_onset = False
                 await self._record_continuation_turn(text)
                 await self._handle_pause_playback()
