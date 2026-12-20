@@ -1,0 +1,10 @@
+{
+  "name": "agent-blueprint",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Task shortcuts only — all logic lives in scripts/. App deps remain in app/package.json.",
+  "scripts": {
+    "dev": "./scripts/dev.sh",
+    "deploy": "./scripts/deploy.sh"
+  }
+}
