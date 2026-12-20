@@ -133,6 +133,81 @@ def _mask_hidden_line(line: str) -> str:
     return "".join(ch if ch in "\r\n" else " " for ch in line)
 
 
+class _FenceTracker:
+    """Line-oriented fenced-code state shared by streaming and replay."""
+
+    def __init__(self) -> None:
+        self.in_fence: _FenceMark | None = None
+        self._stage = "leading"
+        self._char: str | None = None
+        self._count = 0
+        self._indent = 0
+        self._open: _FenceMark | None = None
+
+    def reset_line(self) -> None:
+        self._stage = "leading"
+        self._char = None
+        self._count = 0
+        self._indent = 0
+        self._open = None
+
+    def track(self, ch: str) -> None:
+        if self.in_fence is None:
+            if self._stage == "leading":
+                if ch in " \t" and self._indent < 3:
+                    self._indent += 1
+                elif ch in "`~":
+                    self._stage = "chars"
+                    self._char = ch
+                    self._count = 1
+                else:
+                    self._stage = "prose"
+            elif self._stage == "chars":
+                if ch == self._char:
+                    self._count += 1
+                elif self._count >= 3 and self._char is not None:
+                    self._open = _FenceMark(self._char, self._count)
+                    self._stage = "info"
+                else:
+                    self._stage = "prose"
+            return
+
+        fence = self.in_fence
+        if self._stage == "leading":
+            if ch in " \t" and self._indent < 3:
+                self._indent += 1
+            elif ch == fence.char:
+                self._stage = "chars"
+                self._char = fence.char
+                self._count = 1
+            else:
+                self._stage = "invalid"
+        elif self._stage == "chars":
+            if ch == fence.char:
+                self._count += 1
+            elif ch in " \t":
+                if self._count >= fence.length:
+                    self._stage = "trailing"
+                else:
+                    self._stage = "invalid"
+            else:
+                self._stage = "invalid"
+        elif self._stage == "trailing":
+            if ch not in " \t":
+                self._stage = "invalid"
+
+    def newline(self) -> None:
+        if self.in_fence is None:
+            if self._stage == "chars" and self._char is not None and self._count >= 3:
+                self.in_fence = _FenceMark(self._char, self._count)
+            elif self._open is not None:
+                self.in_fence = self._open
+        else:
+            if self._stage in {"chars", "trailing"} and self._count >= self.in_fence.length:
+                self.in_fence = None
+        self.reset_line()
+
+
 class SpokenReplyStream:
     """Turn raw assistant deltas into speakable gist sentences plus detail state."""
 
@@ -157,14 +232,7 @@ class SpokenReplyStream:
         # Marker candidate hold at the start of a raw line outside fences.
         self._cand: str | None = None
         self._at_line_start = True
-        self._in_fence: _FenceMark | None = None
-
-        # Per-line fence tracker (opening outside a fence, closing inside one).
-        self._fs_stage = "leading"
-        self._fs_char: str | None = None
-        self._fs_count = 0
-        self._fs_indent = 0
-        self._fs_open: _FenceMark | None = None
+        self._fence = _FenceTracker()
 
     # -- public streaming API ---------------------------------------------
 
@@ -184,7 +252,7 @@ class SpokenReplyStream:
             ch = delta[index]
             abs_pos = start + index
             if ch == "\n":
-                if self._in_fence is None and self._cand is not None:
+                if self._fence.in_fence is None and self._cand is not None:
                     status = _candidate_status(self._cand)
                     if status == "exact":
                         self._on_marker_line(
@@ -194,7 +262,7 @@ class SpokenReplyStream:
                             spoken=spoken,
                         )
                         self._cand = None
-                        self._reset_line_fence_state()
+                        self._fence.reset_line()
                         self._at_line_start = True
                         index += 1
                         continue
@@ -203,7 +271,7 @@ class SpokenReplyStream:
                             forward, _mask_hidden_line(self._cand + "\n")
                         )
                         self._cand = None
-                        self._reset_line_fence_state()
+                        self._fence.reset_line()
                         self._at_line_start = True
                         index += 1
                         continue
@@ -211,14 +279,14 @@ class SpokenReplyStream:
                     self._cand = None
                 else:
                     self._append_forward(forward, "\n")
-                self._on_newline()
+                self._fence.newline()
                 self._at_line_start = True
                 index += 1
                 continue
 
-            if self._in_fence is None:
+            if self._fence.in_fence is None:
                 if self._at_line_start or self._cand is not None:
-                    self._track_fence_char(ch)
+                    self._fence.track(ch)
                     if self._cand is None:
                         self._cand = ""
                     self._cand += ch
@@ -228,10 +296,10 @@ class SpokenReplyStream:
                         self._cand = None
                         self._append_forward(forward, held)
                 else:
-                    self._track_fence_char(ch)
+                    self._fence.track(ch)
                     self._append_forward(forward, ch)
             else:
-                self._track_fence_char(ch)
+                self._fence.track(ch)
                 self._append_forward(forward, ch)
                 self._at_line_start = False
             index += 1
@@ -373,72 +441,6 @@ class SpokenReplyStream:
         if self._mode == "gist" and any(not ch.isspace() for ch in text):
             self._gist_has_content = True
 
-    # -- fence-aware line tracking ----------------------------------------
-
-    def _reset_line_fence_state(self) -> None:
-        self._fs_stage = "leading"
-        self._fs_char = None
-        self._fs_count = 0
-        self._fs_indent = 0
-        self._fs_open = None
-
-    def _track_fence_char(self, ch: str) -> None:
-        if self._in_fence is None:
-            if self._fs_stage == "leading":
-                if ch in " \t" and self._fs_indent < 3:
-                    self._fs_indent += 1
-                elif ch in "`~":
-                    self._fs_stage = "chars"
-                    self._fs_char = ch
-                    self._fs_count = 1
-                else:
-                    self._fs_stage = "prose"
-            elif self._fs_stage == "chars":
-                if ch == self._fs_char:
-                    self._fs_count += 1
-                elif self._fs_count >= 3 and self._fs_char is not None:
-                    self._fs_open = _FenceMark(self._fs_char, self._fs_count)
-                    self._fs_stage = "info"
-                else:
-                    self._fs_stage = "prose"
-            return
-
-        fence = self._in_fence
-        if self._fs_stage == "leading":
-            if ch in " \t" and self._fs_indent < 3:
-                self._fs_indent += 1
-            elif ch == fence.char:
-                self._fs_stage = "chars"
-                self._fs_char = fence.char
-                self._fs_count = 1
-            else:
-                self._fs_stage = "invalid"
-        elif self._fs_stage == "chars":
-            if ch == fence.char:
-                self._fs_count += 1
-            elif ch in " \t":
-                if self._fs_count >= fence.length:
-                    self._fs_stage = "trailing"
-                else:
-                    self._fs_stage = "invalid"
-            else:
-                self._fs_stage = "invalid"
-        elif self._fs_stage == "trailing":
-            if ch not in " \t":
-                self._fs_stage = "invalid"
-
-    def _on_newline(self) -> None:
-        if self._in_fence is None:
-            if self._fs_stage == "chars" and self._fs_char is not None and self._fs_count >= 3:
-                self._in_fence = _FenceMark(self._fs_char, self._fs_count)
-            elif self._fs_open is not None:
-                self._in_fence = self._fs_open
-        else:
-            if self._fs_stage in {"chars", "trailing"} and self._fs_count >= self._in_fence.length:
-                self._in_fence = None
-        self._reset_line_fence_state()
-
-
 class WrittenAnswerPlayback:
     """Replay a stored Written answer from a Continuation point, live or complete.
 
@@ -467,12 +469,7 @@ class WrittenAnswerPlayback:
 
         self._cand: str | None = None
         self._at_line_start = True
-        self._in_fence: _FenceMark | None = None
-        self._fs_stage = "leading"
-        self._fs_char: str | None = None
-        self._fs_count = 0
-        self._fs_indent = 0
-        self._fs_open: _FenceMark | None = None
+        self._fence = _FenceTracker()
 
     # -- public API --------------------------------------------------------
 
@@ -533,7 +530,7 @@ class WrittenAnswerPlayback:
             ch = delta[index]
             abs_pos = start_offset + index
             if ch == "\n":
-                if self._in_fence is None and self._cand is not None:
+                if self._fence.in_fence is None and self._cand is not None:
                     status = _candidate_status(self._cand)
                     if status == "exact":
                         if self.detail_start is None:
@@ -541,7 +538,7 @@ class WrittenAnswerPlayback:
                         forward.append(_mask_hidden_line(self._cand))
                         forward.append("\n")
                         self._cand = None
-                        self._reset_line_fence_state()
+                        self._fence.reset_line()
                         self._at_line_start = True
                         index += 1
                         continue
@@ -549,21 +546,21 @@ class WrittenAnswerPlayback:
                         forward.append(_mask_hidden_line(self._cand))
                         forward.append("\n")
                         self._cand = None
-                        self._reset_line_fence_state()
+                        self._fence.reset_line()
                         self._at_line_start = True
                         index += 1
                         continue
                     forward.append(self._cand)
                     self._cand = None
                 forward.append("\n")
-                self._on_newline()
+                self._fence.newline()
                 self._at_line_start = True
                 index += 1
                 continue
 
-            if self._in_fence is None:
+            if self._fence.in_fence is None:
                 if self._at_line_start or self._cand is not None:
-                    self._track_fence_char(ch)
+                    self._fence.track(ch)
                     if self._cand is None:
                         self._cand = ""
                     self._cand += ch
@@ -572,10 +569,10 @@ class WrittenAnswerPlayback:
                         forward.append(self._cand)
                         self._cand = None
                 else:
-                    self._track_fence_char(ch)
+                    self._fence.track(ch)
                     forward.append(ch)
             else:
-                self._track_fence_char(ch)
+                self._fence.track(ch)
                 forward.append(ch)
                 self._at_line_start = False
             index += 1
@@ -597,68 +594,3 @@ class WrittenAnswerPlayback:
                 section = self.default_section
             spoken.append(SpokenSentence(chunk.text, chunk.start, chunk.end, section))
         return spoken
-
-    # -- fence tracking (same rules as SpokenReplyStream) ------------------
-
-    def _reset_line_fence_state(self) -> None:
-        self._fs_stage = "leading"
-        self._fs_char = None
-        self._fs_count = 0
-        self._fs_indent = 0
-        self._fs_open = None
-
-    def _track_fence_char(self, ch: str) -> None:
-        if self._in_fence is None:
-            if self._fs_stage == "leading":
-                if ch in " \t" and self._fs_indent < 3:
-                    self._fs_indent += 1
-                elif ch in "`~":
-                    self._fs_stage = "chars"
-                    self._fs_char = ch
-                    self._fs_count = 1
-                else:
-                    self._fs_stage = "prose"
-            elif self._fs_stage == "chars":
-                if ch == self._fs_char:
-                    self._fs_count += 1
-                elif self._fs_count >= 3 and self._fs_char is not None:
-                    self._fs_open = _FenceMark(self._fs_char, self._fs_count)
-                    self._fs_stage = "info"
-                else:
-                    self._fs_stage = "prose"
-            return
-
-        fence = self._in_fence
-        if self._fs_stage == "leading":
-            if ch in " \t" and self._fs_indent < 3:
-                self._fs_indent += 1
-            elif ch == fence.char:
-                self._fs_stage = "chars"
-                self._fs_char = fence.char
-                self._fs_count = 1
-            else:
-                self._fs_stage = "invalid"
-        elif self._fs_stage == "chars":
-            if ch == fence.char:
-                self._fs_count += 1
-            elif ch in " \t":
-                if self._fs_count >= fence.length:
-                    self._fs_stage = "trailing"
-                else:
-                    self._fs_stage = "invalid"
-            else:
-                self._fs_stage = "invalid"
-        elif self._fs_stage == "trailing":
-            if ch not in " \t":
-                self._fs_stage = "invalid"
-
-    def _on_newline(self) -> None:
-        if self._in_fence is None:
-            if self._fs_stage == "chars" and self._fs_char is not None and self._fs_count >= 3:
-                self._in_fence = _FenceMark(self._fs_char, self._fs_count)
-            elif self._fs_open is not None:
-                self._in_fence = self._fs_open
-        else:
-            if self._fs_stage in {"chars", "trailing"} and self._fs_count >= self._in_fence.length:
-                self._in_fence = None
-        self._reset_line_fence_state()
