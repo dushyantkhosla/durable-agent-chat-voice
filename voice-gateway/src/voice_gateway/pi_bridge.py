@@ -308,10 +308,10 @@ class ConversationViewReducer:
 
             previous = self.state.run_key
             final_text = self._final_text_for(previous, messages)
-            # Reconcile a final token that arrived only in the committed entry.
-            # Never do this on a reconnect baseline or if there was no live text
-            # for this run (nothing was being spoken).
-            if not baseline and previous_live_text:
+            # Reconcile a final token that arrived only in the committed entry,
+            # including a fast answer that committed with no live text at all.
+            # Never do this on a reconnect baseline.
+            if not baseline:
                 new_assistant = [
                     message
                     for message in messages
@@ -320,11 +320,17 @@ class ConversationViewReducer:
                 if new_assistant:
                     committed = new_assistant[-1].text
                     if committed.startswith(previous_live_text) and len(committed) > len(previous_live_text):
+                        generation = self.state.generation_key
+                        if generation is None:
+                            generation = f"{previous}:committed"
+                            events.append(
+                                GenerationStarted(run_key=previous, generation=generation)
+                            )
                         events.append(
                             TextDelta(
                                 run_key=previous,
                                 delta=committed[len(previous_live_text) :],
-                                generation=self.state.generation_key or "",
+                                generation=generation,
                             )
                         )
                         final_text = committed

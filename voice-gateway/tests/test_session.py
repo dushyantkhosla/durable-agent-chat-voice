@@ -389,6 +389,47 @@ async def test_first_marker_wins_and_later_markers_are_hidden_across_deltas(
         await close_session(session, transport, task)
 
 
+async def test_short_committed_only_reply_is_spoken_under_ceiling(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["What is two plus two?"], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = "Two plus two equals four."
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="run-1:committed"))
+        bridge.push(
+            TextDelta(run_key="run-1", delta=raw, generation="run-1:committed")
+        )
+        bridge.push(
+            AgentSnapshot(
+                messages=[
+                    ChatMessage(id="1", role="user", text=f"{VOICE_TURN_PREFIX}What is two plus two?", timestamp=1),
+                    ChatMessage(id="2", role="assistant", text=raw, timestamp=2),
+                ],
+                active=False,
+                phase="idle",
+                partial_text="",
+                run_key=None,
+            )
+        )
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 1,
+            label="committed-only reply spoken",
+        )
+        await asyncio.sleep(0.05)
+        assert tts.calls == [raw]
+        assert session.continuation_point is None
+        assert session.answers["run-1"].raw_text == raw
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_markerless_reply_under_ceiling_speaks_all_without_continuation(base_settings: Settings) -> None:
     bridge = ManualBridge()
     session, transport, task, bridge, stt, tts = await start_session(

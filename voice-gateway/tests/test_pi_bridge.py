@@ -158,6 +158,33 @@ def test_reducer_streams_deltas_and_reconciles_final_entry() -> None:
     assert run_end.final_text == "Hello there!"
 
 
+def test_reducer_speaks_committed_answer_when_no_live_text_was_seen() -> None:
+    reducer = ConversationViewReducer()
+    entries = [user_entry(1, "Hi")]
+    reducer.apply(view(entries))
+    started = reducer.apply(view(entries, run=RUN))
+    assert isinstance(started[0], RunStarted)
+    assert not any(isinstance(e, GenerationStarted) for e in started)
+    assert not any(isinstance(e, TextDelta) for e in started)
+
+    final_entries = [user_entry(1, "Hi"), assistant_entry(5, "Six.")]
+    ended = reducer.apply(view(final_entries))
+    assert [type(e) for e in ended] == [
+        GenerationStarted,
+        TextDelta,
+        AgentSnapshot,
+        RunEnded,
+    ]
+    assert isinstance(ended[0], GenerationStarted)
+    assert isinstance(ended[1], TextDelta)
+    assert ended[1].delta == "Six."
+    assert ended[1].generation == ended[0].generation
+    assert ended[1].run_key == "task-41"
+    run_end = ended[3]
+    assert isinstance(run_end, RunEnded)
+    assert run_end.final_text == "Six."
+
+
 def test_new_generation_within_same_run_starts_from_zero() -> None:
     reducer = ConversationViewReducer()
     entries = [user_entry(1, "Check it")]
