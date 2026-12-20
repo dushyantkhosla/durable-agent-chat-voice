@@ -48,6 +48,67 @@ prompt_default() {
   printf -v "$var" '%s' "$answer"
 }
 
+prompt_tts_voice() {
+  # prompt_tts_voice — ask voice gender, then which voice; sets
+  # TTS_VOICE_VALUE / TTS_ONNX_LANG_VALUE / TTS_LANG_CODE_VALUE. Offers the
+  # English Kokoro voices (the gateway's supported default language path),
+  # American first then British; the matching language codes are derived
+  # from the chosen voice's prefix. Voices are listed by friendly name
+  # grouped under their accent (e.g. "Heart" under American English, for
+  # af_heart internally). Enter accepts the first (default) voice; a number
+  # or a displayed name both work, anything else keeps the default.
+  local gender_choice choice choice_lc i voice group suffix label default_suffix default_label
+  local -a options=()
+  echo "Voice gender:"
+  echo "  1) Female"
+  echo "  2) Male"
+  read -r -p "Voice gender [1]: " gender_choice
+  case "${gender_choice:-1}" in
+    2|m|M|male|Male|MALE) options=(am_michael am_adam am_echo am_eric am_fenrir am_liam am_onyx am_puck am_santa bm_daniel bm_fable bm_george bm_lewis) ;;
+    *)                     options=(af_heart af_alloy af_aoede af_bella af_jessica af_kore af_nicole af_nova af_river af_sarah af_sky bf_alice bf_emma bf_isabella bf_lily) ;;
+  esac
+  echo "Voices:"
+  i=1
+  group=""
+  for voice in "${options[@]}"; do
+    case "$voice" in
+      bf_*|bm_*)
+        if [ "$group" != British ]; then echo " British English:"; group="British"; fi
+        ;;
+      *)
+        if [ "$group" != American ]; then echo " American English:"; group="American"; fi
+        ;;
+    esac
+    suffix="${voice#*_}"
+    label="$(printf '%s' "${suffix:0:1}" | tr '[:lower:]' '[:upper:]')${suffix:1}"
+    printf '  %2d) %s\n' "$i" "$label"
+    i=$((i + 1))
+  done
+  default_suffix="${options[0]#*_}"
+  default_label="$(printf '%s' "${default_suffix:0:1}" | tr '[:lower:]' '[:upper:]')${default_suffix:1}"
+  read -r -p "Voice number or name [${default_label}]: " choice
+  TTS_VOICE_VALUE="${options[0]}"
+  case "${choice:-}" in
+    "") ;;
+    *[!0-9]*)
+      choice_lc=$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')
+      for voice in "${options[@]}"; do
+        suffix="${voice#*_}"
+        if [ "$voice" = "$choice_lc" ] || [ "$suffix" = "$choice_lc" ]; then TTS_VOICE_VALUE="$voice"; fi
+      done
+      ;;
+    *)
+      if [ "$choice" -ge 1 ] && [ "$choice" -le "${#options[@]}" ]; then
+        TTS_VOICE_VALUE="${options[$((10#$choice - 1))]}"
+      fi
+      ;;
+  esac
+  case "$TTS_VOICE_VALUE" in
+    bf_*|bm_*) TTS_ONNX_LANG_VALUE="en-gb"; TTS_LANG_CODE_VALUE="b" ;;
+    *)         TTS_ONNX_LANG_VALUE="en-us"; TTS_LANG_CODE_VALUE="a" ;;
+  esac
+}
+
 agent_container_prefix() {
   # agent_container_prefix NAME -> Docker-safe slug (lowercase, [a-z0-9-]).
   local slug
@@ -217,6 +278,12 @@ if [ ! -f .env ]; then
     WEB_CONTAINER_NAME="${AGENT_CONTAINER_PREFIX}-web"
     set_env AGENT_CONTAINER_PREFIX "$AGENT_CONTAINER_PREFIX"
 
+    section "Voice"
+    prompt_tts_voice
+    set_env TTS_VOICE "$TTS_VOICE_VALUE"
+    set_env TTS_ONNX_LANG "$TTS_ONNX_LANG_VALUE"
+    set_env TTS_LANG_CODE "$TTS_LANG_CODE_VALUE"
+
     section "Network"
     echo "Bind address:"
     echo "  A) 127.0.0.1 — this host only (default)"
@@ -253,7 +320,7 @@ if [ ! -f .env ]; then
     esac
 
     echo
-    echo "Wrote .env (provider=${PROVIDER}, model=${MODEL_ID}, bind=${HOST_BIND_VALUE}:${PORT_VALUE}, containers=${AGENT_CONTAINER_PREFIX}-*)."
+    echo "Wrote .env (provider=${PROVIDER}, model=${MODEL_ID}, voice=${TTS_VOICE_VALUE}, bind=${HOST_BIND_VALUE}:${PORT_VALUE}, containers=${AGENT_CONTAINER_PREFIX}-*)."
     echo "Re-run with the .env edited by hand any time; AGENT_CONTAINER_PREFIX is refreshed from AGENT_NAME on every deploy."
   else
     echo "No tty for interactive setup: edit .env (set PWA_AUTH_TOKEN + provider key/model), then re-run." >&2

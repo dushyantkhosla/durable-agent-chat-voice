@@ -83,6 +83,8 @@ services:
       TTS_ENGINE: ${TTS_ENGINE:-onnx}
       VAD_ENGINE: ${VAD_ENGINE:-onnx}
       TTS_VOICE: ${TTS_VOICE:-af_heart}
+      TTS_LANG_CODE: ${TTS_LANG_CODE:-a}
+      TTS_ONNX_LANG: ${TTS_ONNX_LANG:-en-us}
     volumes:
       # Explicit names preserve the model cache from the former standalone
       # voice-gateway compose project.
