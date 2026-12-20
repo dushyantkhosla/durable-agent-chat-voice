@@ -774,6 +774,38 @@ class VoiceSession:
         if offset is not None and self.continuation_point is None:
             self.continuation_point = ContinuationPoint(offset=offset, section="detail")
 
+    def _consume_speech_budget(
+        self,
+        chunk: SpokenSentence,
+        *,
+        budget: int,
+        override_point: bool,
+    ) -> bool:
+        """Account one chunk against the per-turn spoken-word ceiling.
+
+        Returns True when the chunk must stay silent: the ceiling was already
+        reached, or this chunk crosses it (pinning the Continuation point and
+        queueing one short offer question so the user can ask to go on).
+        """
+        if budget <= 0:
+            return False
+        if self.speech_budget_capped:
+            return True
+        words = count_spoken_words(chunk.text)
+        if words and self.spoken_answer_words > 0 and self.spoken_answer_words + words > budget:
+            self.speech_budget_capped = True
+            if override_point or self.continuation_point is None:
+                self.continuation_point = ContinuationPoint(
+                    offset=chunk.raw_start,
+                    section=chunk.section,
+                )
+            offer = self.settings.speech_budget_offer_text.strip()
+            if offer:
+                self._enqueue_tts(offer, "offer")
+            return True
+        self.spoken_answer_words += words
+        return False
+
     def _speak_answer_chunks(self, chunks: list[SpokenSentence]) -> None:
         """Queue answer chunks under the per-turn spoken-word ceiling.
 
@@ -784,22 +816,10 @@ class VoiceSession:
         """
         budget = self.settings.max_spoken_words
         for chunk in chunks:
-            if budget > 0:
-                if self.speech_budget_capped:
-                    continue
-                words = count_spoken_words(chunk.text)
-                if words and self.spoken_answer_words > 0 and self.spoken_answer_words + words > budget:
-                    self.speech_budget_capped = True
-                    if self.continuation_point is None:
-                        self.continuation_point = ContinuationPoint(
-                            offset=chunk.raw_start,
-                            section=chunk.section,
-                        )
-                    offer = self.settings.speech_budget_offer_text.strip()
-                    if offer:
-                        self._enqueue_tts(offer, "offer")
-                    continue
-                self.spoken_answer_words += words
+            if self._consume_speech_budget(
+                chunk, budget=budget, override_point=False
+            ):
+                continue
             if self.reply_id is not None:
                 self._activate_answer(self.reply_id)
                 if self._stretch_start_sentence_id is None:
@@ -879,23 +899,11 @@ class VoiceSession:
                     sentence_id = self._sentence_id_for_resumed_chunk(chunk)
                     if sentence_id is not None:
                         self._stretch_start_sentence_id = sentence_id
-                words = count_spoken_words(chunk.text) if budget > 0 else 0
-                if (
-                    budget > 0
-                    and words
-                    and self.spoken_answer_words > 0
-                    and self.spoken_answer_words + words > budget
+                if self._consume_speech_budget(
+                    chunk, budget=budget, override_point=True
                 ):
-                    self.speech_budget_capped = True
-                    self.continuation_point = ContinuationPoint(
-                        offset=chunk.raw_start, section=chunk.section
-                    )
-                    offer = self.settings.speech_budget_offer_text.strip()
-                    if offer:
-                        self._enqueue_tts(offer, "offer")
                     self._finish_continuation_stretch()
                     return
-                self.spoken_answer_words += words
                 self._enqueue_tts(
                     chunk.text,
                     "answer",
