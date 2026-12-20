@@ -159,3 +159,74 @@ def test_later_marker_lines_hidden_in_empty_gist_fallback() -> None:
     assert stream.marker_seen is True
     assert stream.detail_continuation_offset is None
     assert all(VOICE_DETAIL_MARKER not in item.text for item in spoken)
+
+
+def test_sentence_map_covers_gist_and_silent_detail_with_stable_ids() -> None:
+    raw = (
+        "The fix is in. Tests pass.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "I changed `/workspace/parser.py`. "
+        "The detail mentions https://example.com/build and ends here."
+    )
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in [
+        "The fix is in. Tests ",
+        "pass.\n",
+        f"{VOICE_DETAIL_MARKER}\n",
+        "I changed `/workspace/parser.py`. ",
+        "The detail mentions https://example.com/build and ends here.",
+    ]:
+        spoken.extend(stream.feed(part))
+        if "I changed" in part:
+            first_ids = {s.text: s.id for s in stream.sentences}
+    spoken.extend(stream.flush())
+
+    assert [s.text for s in spoken] == ["The fix is in.", "Tests pass."]
+    assert [s.id for s in stream.sentences] == list(range(len(stream.sentences)))
+    assert [s.section for s in stream.sentences] == ["gist", "gist", "detail", "detail"]
+    assert [s.text for s in stream.sentences[:2]] == ["The fix is in.", "Tests pass."]
+    detail = stream.sentences[2:]
+    assert raw[detail[0].raw_start : detail[0].raw_end] == "I changed `/workspace/parser.py`."
+    assert raw[detail[1].raw_start : detail[1].raw_end] == (
+        "The detail mentions https://example.com/build and ends here."
+    )
+    assert "/workspace/parser.py" not in detail[0].text
+    assert "https://" not in detail[1].text
+    assert all(VOICE_DETAIL_MARKER not in s.text for s in stream.sentences)
+    assert all(
+        stream.sentences[i].id == first_ids[s.text]
+        for i, s in enumerate(stream.sentences)
+        if s.text in first_ids
+    )
+
+
+def test_detail_sentence_map_hides_split_later_markers() -> None:
+    parts = [
+        "Gist here.\n[[voice-",
+        "detail]]\nFirst detail sentence.\n[[voice-det",
+        "ail]]\nSecond detail sentence.",
+    ]
+    raw = "".join(parts)
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+
+    assert [s.text for s in spoken] == ["Gist here."]
+    detail = [s for s in stream.sentences if s.section == "detail"]
+    assert [s.text for s in detail] == ["First detail sentence.", "Second detail sentence."]
+    assert raw[detail[0].raw_start : detail[0].raw_end] == "First detail sentence."
+    assert raw[detail[1].raw_start : detail[1].raw_end] == "Second detail sentence."
+    assert all(VOICE_DETAIL_MARKER not in s.text for s in stream.sentences)
+
+
+def test_empty_gist_fallback_detail_sentences_are_recorded_with_ids() -> None:
+    stream = SpokenReplyStream()
+    spoken = stream.feed(f"{VOICE_DETAIL_MARKER}\nDetail one. Detail two.") + stream.flush()
+    assert [s.text for s in spoken] == ["Detail one.", "Detail two."]
+    assert [(s.id, s.section, s.text) for s in stream.sentences] == [
+        (0, "detail", "Detail one."),
+        (1, "detail", "Detail two."),
+    ]
