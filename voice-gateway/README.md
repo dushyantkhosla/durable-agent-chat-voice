@@ -110,25 +110,25 @@ Mock facts live only in that gateway process. They are intentionally not durable
 
 ## Quick start — Docker Compose with Pi Durable
 
-The gateway has its own image and Compose file. Pi Durable's image and container are not changed.
+The integrated stack is the **root** `docker-compose.yml`, which now includes the
+`voice-gateway` service (single root `.env`, compose-managed `agent-net` network):
 
 ```bash
-# 1. Shared external network.
-docker network create agent-net 2>/dev/null || true
-
-# 2. Make sure Pi Durable is running from the repository root. Its Compose file
-#    joins agent-net automatically (container name: agent-blueprint, port 3000).
-#    From the repository root:
-#      docker compose up -d --build
-
-# 3. Configure and start the gateway (no host port; internal to agent-net).
-cd voice-gateway
-cp .env.example .env
-# Edit .env: set PWA_AUTH_TOKEN to Pi Durable's PWA_AUTH_TOKEN.
-# Existing PI_DURABLE_TOKEN values keep working as a legacy alias.
-# PI_DURABLE_URL defaults to http://agent-blueprint:3000.
+# From the repository root:
+cp .env.example .env   # set PWA_AUTH_TOKEN + provider key/model
 docker compose up -d --build
 docker compose logs -f voice-gateway
+```
+
+`PI_DURABLE_URL` defaults to `http://agent:3000` inside that project. The gateway-only
+`compose.yaml` in this directory remains for standalone/mock development (it joins the
+same `agent-net` and reads this directory's own `.env`, whose `PWA_AUTH_TOKEN` must match
+the root one):
+
+```bash
+docker network create agent-net 2>/dev/null || true
+cp .env.example .env   # standalone only: set PWA_AUTH_TOKEN to match the root .env
+docker compose up -d --build
 ```
 
 Open **http://127.0.0.1:3000**, sign in as usual, and use the **Voice off** toggle above the message

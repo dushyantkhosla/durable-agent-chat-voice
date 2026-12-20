@@ -51,9 +51,63 @@ services:
       - ./workspace/artifacts:/workspace/artifacts
       # Persistent Pi Durable SQLite database + state. Single container owns this volume.
       - agent_data:/data
-    # Shared service boundary for the Caddy front door and the standalone
-    # voice-gateway service. Create it once with
-    # `docker network create agent-net` before the first start.
+    networks:
+      - agent-net
+
+  # Speech backend (VAD/STT/TTS). No host port: Caddy proxies /voice WebSocket
+  # upgrades to voice-gateway:8000 on agent-net. Configuration comes from the
+  # single root .env (same PWA_AUTH_TOKEN as the agent). The gateway's own
+  # voice-gateway/compose.yaml remains only for standalone mock development.
+  voice-gateway:
+    build:
+      context: ./voice-gateway
+      dockerfile: Dockerfile
+    image: voice-gateway:local
+    container_name: voice-gateway
+    init: true
+    restart: unless-stopped
+    expose:
+      - "8000"
+    environment:
+      VOICE_GATEWAY_HOST: 0.0.0.0
+      VOICE_GATEWAY_PORT: 8000
+      MODEL_CACHE_DIR: /models
+      HF_HOME: /models/huggingface
+      PI_DURABLE_URL: ${PI_DURABLE_URL:-http://agent:3000}
+      PI_DURABLE_SOCKET: ${PI_DURABLE_SOCKET:-}
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}
+      PI_DURABLE_TOKEN: ${PI_DURABLE_TOKEN:-}
+      MOCK_AGENT: ${MOCK_AGENT:-false}
+      MOCK_TOOL_DELAY: ${MOCK_TOOL_DELAY:-2.2}
+      STT_ENGINE: ${STT_ENGINE:-onnx}
+      TTS_ENGINE: ${TTS_ENGINE:-onnx}
+      VAD_ENGINE: ${VAD_ENGINE:-onnx}
+      TTS_VOICE: ${TTS_VOICE:-}
+    volumes:
+      # Explicit names preserve the model cache from the former standalone
+      # voice-gateway compose project.
+      - voice_gateway_models:/models
+      - pi_durable_socket:/run/pi-durable
+    networks:
+      - agent-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Optional Unix-domain-socket transport sidecar (see voice-gateway README).
+  pi-socket-proxy:
+    image: alpine/socat:1.8.0.3
+    container_name: voice-gateway-pi-socket
+    profiles: ["socket"]
+    restart: unless-stopped
+    command:
+      - "UNIX-LISTEN:/run/pi-durable/pi.sock,fork,reuseaddr,mode=666"
+      - "TCP:agent:3000"
+    volumes:
+      - pi_durable_socket:/run/pi-durable
     networks:
       - agent-net
     healthcheck:
@@ -64,8 +118,14 @@ services:
       start_period: 20s
 
 networks:
+  # Managed by this compose project (created on first up). The explicit name
+  # preserves the shared boundary older standalone setups already created.
   agent-net:
-    external: true
+    name: agent-net
 
 volumes:
   agent_data:
+  voice_gateway_models:
+    name: voice-gateway_voice_gateway_models
+  pi_durable_socket:
+    name: voice-gateway_pi_durable_socket

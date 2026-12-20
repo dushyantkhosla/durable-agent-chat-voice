@@ -1,3 +1,7 @@
+# Standalone gateway-only development (mock loop / standalone page) entry
+# point. The integrated production stack is the ROOT docker-compose.yml,
+# which now defines the voice-gateway service itself (single .env, managed
+# agent-net network): prefer that for anything beyond standalone dev.
 services:
   voice-gateway:
     build:

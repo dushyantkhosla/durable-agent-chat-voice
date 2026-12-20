@@ -59,7 +59,7 @@ Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
 ```bash
 cp .env.example .env
 # Edit .env: set PWA_AUTH_TOKEN and the API key for your MODEL_PROVIDER/MODEL_ID
-docker network create agent-net 2>/dev/null || true   # shared boundary for voice-gateway
+# (single root .env configures agent + voice-gateway; agent-net is compose-managed)
 docker compose up -d --build
 docker compose logs -f agent
 ```
@@ -106,8 +106,9 @@ script from the repo root:
 ```
 
 It reads `.env` from the repo root, picks the first free port from `5173`, stores dev data in
-`app/.dev-data`, starts a dedicated loopback-only `voice-gateway-dev` container on port `8001` that
-points at the host dev server, and runs Vite dev. Open the printed `http://localhost:<port>` URL.
+`app/.dev-data`, starts a dedicated loopback-only `voice-gateway-dev` container on port `8001` (root
+compose + `compose.dev.yaml`, bind-mounted gateway source with auto-reload) that points at the host
+dev server, and runs Vite dev. Open the printed `http://localhost:<port>` URL.
 Vite proxies only `/voice` WebSocket upgrades to the dev gateway.
 
 To run only the SvelteKit dev server manually:
@@ -340,16 +341,14 @@ the detail silent in the stored transcript for the voice screen and for later re
 to go on (“go on”/“continue”, the Continue control, or tapping a sentence); it also enforces a generous
 per-turn spoken-word ceiling as a backstop, offering “Want me to go on?” when the ceiling is reached.
 
-The speech backend remains a separate `uv`/FastAPI microservice in
-[`voice-gateway/`](./voice-gateway/README.md), with its own Dockerfile and Compose file and no access to the
-SQLite store. In the integrated stack, Caddy (`web`, host port `${PORT:-3000}`) serves the PWA/API/SSE and
-the `/voice` page from `agent:3000`, and proxies `/voice` WebSocket upgrades over `agent-net` to
-`voice-gateway:8000`; neither backend publishes a host port. Start the backend after the root stack:
-
-```bash
-cd voice-gateway && cp .env.example .env   # set PWA_AUTH_TOKEN, then:
-docker compose up -d --build
-```
+The speech backend is a separate `uv`/FastAPI microservice in
+[`voice-gateway/`](./voice-gateway/README.md), with its own Dockerfile and no access to the
+SQLite store, but it now runs as a service in the **root** compose file (single root `.env`, managed
+`agent-net` network — `docker compose up -d --build` starts everything). In the integrated stack,
+Caddy (`web`, host port `${PORT:-3000}`) serves the PWA/API/SSE and the `/voice` page from
+`agent:3000`, and proxies `/voice` WebSocket upgrades over `agent-net` to `voice-gateway:8000`;
+neither backend publishes a host port. The gateway's own `compose.yaml` remains for standalone
+mock development only.
 
 If the voice backend is not running, the PWA still works normally for text. The gateway also keeps its own
 standalone page for mock/development use; see the [Voice Gateway README](./voice-gateway/README.md) for

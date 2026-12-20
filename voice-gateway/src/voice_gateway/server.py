@@ -355,6 +355,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--mock-agent", action="store_true", help="Use the built-in deterministic mock agent")
     parser.add_argument("--host", default=None, help="Bind host (overrides VOICE_GATEWAY_HOST)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (overrides VOICE_GATEWAY_PORT)")
+    parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Auto-reload on source changes (dev container bind-mounted src; needs import-string app)",
+    )
     return parser
 
 
@@ -370,6 +375,17 @@ def cli(argv: list[str] | None = None) -> None:
         overrides["port"] = args.port
     if overrides:
         settings = settings.with_overrides(**overrides)
+    if args.reload:
+        uvicorn.run(
+            "voice_gateway.server:create_app",
+            factory=True,
+            reload=True,
+            host=settings.host,
+            port=settings.port,
+            log_level=settings.log_level,
+            ws="websockets-sansio",
+        )
+        return
     app = create_app(settings)
     uvicorn.run(
         app,

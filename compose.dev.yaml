@@ -1,0 +1,20 @@
+# Dev override for scripts/dev.sh: host Vite serves the PWA/agent (hot reload),
+# this file runs only the voice-gateway service in a container whose source is
+# bind-mounted with uvicorn --reload, pointed back at the host Vite server.
+#
+#   docker compose -f docker-compose.yml -f compose.dev.yaml up -d --build voice-gateway
+#
+# APP_PORT is the host Vite port picked by dev.sh (first free from 5173).
+services:
+  voice-gateway:
+    container_name: voice-gateway-dev
+    command: ["voice-gateway", "--reload"]
+    ports:
+      - "127.0.0.1:${VOICE_GATEWAY_DEV_PORT:-8001}:8000"
+    environment:
+      PI_DURABLE_URL: http://host.docker.internal:${APP_PORT:-5173}
+      MOCK_AGENT: "false"
+    volumes:
+      - ./voice-gateway/src:/app/src:ro
+      - ./voice-gateway/static:/app/static:ro
+      - voice_gateway_models:/models
