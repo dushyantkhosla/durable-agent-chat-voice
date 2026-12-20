@@ -137,8 +137,14 @@ if [ ! -f .env ]; then
     set_env AGENT_NAME "$AGENT_NAME_VALUE"
 
     echo
-    echo "Bind address: 127.0.0.1 = this host only; 0.0.0.0 = reachable on the LAN."
-    prompt_default HOST_BIND_VALUE "HOST_BIND" "127.0.0.1"
+    echo "Bind address:"
+    echo "  A) 127.0.0.1 — this host only (default)"
+    echo "  B) 0.0.0.0 — reachable on the LAN"
+    read -r -p "Bind address [A]: " bind_choice
+    case "${bind_choice:-A}" in
+      B|b|2|0.0.0.0) HOST_BIND_VALUE="0.0.0.0" ;;
+      *)             HOST_BIND_VALUE="127.0.0.1" ;;
+    esac
     set_env HOST_BIND "$HOST_BIND_VALUE"
 
     prompt_default PORT_VALUE "PORT" "3000"
