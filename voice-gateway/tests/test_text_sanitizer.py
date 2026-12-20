@@ -41,6 +41,9 @@ def test_error_class_names_in_prose_are_summarized_as_errors() -> None:
     spoken = sanitize_text("Python stops with a NameError before any data is read.")
     assert "NameError" not in spoken
     assert spoken == "Python stops with an error before any data is read."
+    standalone = sanitize_text("Python raises TypeError on malformed input.")
+    assert "TypeError" not in standalone
+    assert standalone == "Python raises error on malformed input."
 
 
 def test_inline_voice_tag_tokens_are_not_spoken() -> None:
@@ -82,6 +85,9 @@ def test_snake_case_inside_urls_and_paths_stays_summarized_as_artifact() -> None
     assert (
         sanitize_text("The payload is {\"user_name\": \"Ada\", \"ok\": true}.")
         == "The payload is that data."
+    )
+    assert (
+        sanitize_text("Open /workspace/ValueError.py now.") == "Open a file now."
     )
 
 
