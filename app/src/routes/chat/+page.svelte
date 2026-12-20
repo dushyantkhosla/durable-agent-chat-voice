@@ -492,6 +492,7 @@
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
   {@const text = messageText(message)}
+  {@const reply = splitVoiceReply(text)}
   {@const thinking = messageThinking(message)}
   {@const calls = toolCalls(message)}
   <div class="min-w-0 space-y-2">
@@ -501,9 +502,25 @@
         <div class="mt-2 whitespace-pre-wrap font-mono text-[11px] leading-relaxed">{thinking}</div>
       </details>
     {/if}
-    {#if text}
+    {#if reply.gist !== null}
+      <div
+        class={cn(
+          'rounded-r-lg border-l-2 border-primary/60 bg-muted/40 px-3 py-2',
+          streaming && 'opacity-95'
+        )}
+      >
+        <div class="prose prose-sm max-w-none font-medium dark:prose-invert">
+          <Markdown content={reply.gist} />
+        </div>
+      </div>
+      {#if reply.detail}
+        <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
+          <Markdown content={reply.detail} />
+        </div>
+      {/if}
+    {:else if reply.detail}
       <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
-        <Markdown content={text} />
+        <Markdown content={reply.detail} />
       </div>
     {/if}
     {#if calls.length > 0}

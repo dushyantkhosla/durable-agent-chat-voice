@@ -3,6 +3,7 @@
 // Run from the repo root (or app/): node --experimental-strip-types --test app/tests/chat-messages.test.ts
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { messageText, userMessageText } from '../src/lib/chat-messages.ts';
 
 describe('chat message text', () => {
@@ -28,5 +29,18 @@ describe('chat message text', () => {
       'what is this?'
     );
     assert.equal(userMessageText({ role: 'user', content: 'typed question' }), 'typed question');
+  });
+});
+
+describe('Chat assistant reply rendering', () => {
+  it('renders assistant text through the voice reply splitter', () => {
+    const source = readFileSync(
+      new URL('../src/routes/chat/+page.svelte', import.meta.url),
+      'utf8'
+    );
+    assert.match(source, /splitVoiceReply\(text\)/);
+    assert.match(source, /reply\.gist/);
+    assert.match(source, /reply\.detail/);
+    assert.ok(!source.includes('<Markdown content={text} />'));
   });
 });
