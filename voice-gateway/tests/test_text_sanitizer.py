@@ -37,6 +37,12 @@ def test_inline_code_paths_urls_and_markdown_are_sanitized() -> None:
     assert "Done!" in spoken
 
 
+def test_error_class_names_in_prose_are_summarized_as_errors() -> None:
+    spoken = sanitize_text("Python stops with a NameError before any data is read.")
+    assert "NameError" not in spoken
+    assert spoken == "Python stops with an error before any data is read."
+
+
 def test_inline_voice_tag_tokens_are_not_spoken() -> None:
     spoken = sanitize_text("Start [[voice]] then [[voice-detail]] end.")
     assert "[[" not in spoken

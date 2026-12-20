@@ -48,6 +48,10 @@ _EMAIL_RE = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
 _HAS_WORD_RE = re.compile(r"[A-Za-z0-9]")
 _BARE_SNAKE_CASE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b")
 _VOICE_TAG_TOKEN_RE = re.compile(r"\[\[voice(?:-detail)?\]\]")
+_ERROR_NAME_RE = re.compile(r"\b[A-Z][A-Za-z0-9]*(?:Error|Exception)\b")
+_ARTICLE_ERROR_NAME_RE = re.compile(
+    r"\b(?:a|an)\s+[A-Z][A-Za-z0-9]*(?:Error|Exception)\b"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +202,8 @@ def _sanitize_inline(text: str) -> str:
     text = _replace_inline_code(text)
     text = _VOICE_TAG_TOKEN_RE.sub(" ", text)
     text = _BARE_SNAKE_CASE_RE.sub("a code reference", text)
+    text = _ARTICLE_ERROR_NAME_RE.sub("an error", text)
+    text = _ERROR_NAME_RE.sub("error", text)
     text = _replace_json_spans(text)
     text = _replace_artifacts(text)
     text = text.replace("`", "")
