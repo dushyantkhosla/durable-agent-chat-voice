@@ -2,7 +2,9 @@
 # this file runs only the voice-gateway service in a container whose source is
 # bind-mounted with uvicorn --reload, pointed back at the host Vite server.
 #
-#   docker compose -f docker-compose.yml -f compose.dev.yaml up -d --build voice-gateway
+#   docker compose -f docker-compose.yml -f compose.dev.yaml up -d voice-gateway
+# (no --build needed: src/static are bind-mounted below; rebuild the image
+# only after dependency/Dockerfile changes — compose auto-builds if missing)
 #
 # APP_PORT is the host Vite port picked by dev.sh (first free from 5173).
 services:

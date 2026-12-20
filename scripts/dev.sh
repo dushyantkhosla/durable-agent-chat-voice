@@ -31,11 +31,15 @@ mkdir -p "$DATA_DIR"
 
 export VOICE_GATEWAY_DEV_PORT="${VOICE_GATEWAY_DEV_PORT:-8001}"
 
-# Build (if needed) and start only the dev gateway from the root compose
-# project + dev override. Prod agent/web services are not touched.
+# Start only the dev gateway from the root compose project + dev override.
+# No --build: the dev override bind-mounts gateway src/static (hot reload), so
+# the image only supplies dependencies — compose builds it automatically when
+# missing. Rebuild manually (`docker compose build voice-gateway`) after
+# changing voice-gateway/pyproject.toml, uv.lock, or the Dockerfile.
+# Prod agent/web services are not touched.
 # (rm first: clears any pre-compose manually-run voice-gateway-dev container.)
 docker rm -f voice-gateway-dev >/dev/null 2>&1 || true
-docker compose -f docker-compose.yml -f compose.dev.yaml up -d --build voice-gateway
+docker compose -f docker-compose.yml -f compose.dev.yaml up -d voice-gateway
 
 echo "Dev voice gateway: ws://127.0.0.1:${VOICE_GATEWAY_DEV_PORT} -> http://host.docker.internal:${APP_PORT}"
 echo "Dev PWA + agent:   http://localhost:${APP_PORT}  (data: app/.dev-data)"
