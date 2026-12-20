@@ -76,6 +76,126 @@ def test_marker_inside_fenced_code_is_not_a_boundary() -> None:
     assert all(item.section == "gist" for item in spoken)
 
 
+def test_marker_inside_fence_in_detail_is_code_content_not_boundary() -> None:
+    raw = (
+        "Gist here.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail before code.\n"
+        "```text\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "code line\n"
+        "```\n"
+        "Detail after code."
+    )
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [s.text for s in spoken] == ["Gist here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset == raw.index("Detail before code.")
+    detail = [s for s in stream.sentences if s.section == "detail"]
+    assert [s.text for s in detail] == [
+        "Detail before code.",
+        CODE_BLOCK_PHRASE,
+        "Detail after code.",
+    ]
+
+
+def test_marker_inside_unclosed_fence_in_gist_is_not_a_boundary() -> None:
+    raw = "Before.\n```\n" f"{VOICE_DETAIL_MARKER}\n" "still code without closing fence"
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [s.text for s in spoken] == ["Before.", CODE_BLOCK_PHRASE]
+    assert stream.marker_seen is False
+    assert stream.detail_continuation_offset is None
+
+
+def test_marker_inside_unclosed_fence_in_detail_is_ignored() -> None:
+    raw = (
+        "Gist here.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail intro.\n"
+        "```\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "still code without closing fence"
+    )
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [s.text for s in spoken] == ["Gist here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset == raw.index("Detail intro.")
+    detail = [s for s in stream.sentences if s.section == "detail"]
+    assert [s.text for s in detail] == ["Detail intro.", CODE_BLOCK_PHRASE]
+
+
+def test_whitespace_only_gist_falls_back_to_detail() -> None:
+    raw = f"  \n\n\t\n  {VOICE_DETAIL_MARKER}  \nDetail one. Detail two."
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [s.text for s in spoken] == ["Detail one.", "Detail two."]
+    assert all(s.section == "detail" for s in spoken)
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset is None
+    assert all(VOICE_DETAIL_MARKER not in s.text for s in stream.sentences)
+
+
+def test_whitespace_only_detail_after_marker_has_no_continuation_point() -> None:
+    raw = f"Gist here.\n{VOICE_DETAIL_MARKER}\n   \n\t\n"
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [s.text for s in spoken] == ["Gist here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset is None
+    assert all(VOICE_DETAIL_MARKER not in s.text for s in stream.sentences)
+
+
+def test_split_full_marker_at_end_of_run_is_still_a_boundary() -> None:
+    parts = ["Gist here.\n[[voice-", "detail]]"]
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+    assert [s.text for s in spoken] == ["Gist here."]
+    assert stream.marker_seen is True
+    assert stream.detail_continuation_offset is None
+    assert all("[[voice" not in s.text for s in stream.sentences)
+
+
+def test_later_split_marker_at_end_of_detail_is_dropped_hidden() -> None:
+    parts = ["Gist.\n", f"{VOICE_DETAIL_MARKER}\n", "Detail one.\n[[voice-", "det"]
+    raw = "".join(parts)
+    stream = SpokenReplyStream()
+    spoken = []
+    for part in parts:
+        spoken.extend(stream.feed(part))
+    spoken.extend(stream.flush())
+    assert [s.text for s in spoken] == ["Gist."]
+    detail = [s for s in stream.sentences if s.section == "detail"]
+    assert [s.text for s in detail] == ["Detail one."]
+    assert all("[[voice" not in s.text for s in stream.sentences)
+    assert all("[[voice" not in raw[s.raw_start : s.raw_end] for s in stream.sentences)
+
+
+def test_first_marker_wins_and_later_marker_lines_are_hidden_from_sentence_map() -> None:
+    raw = (
+        "Gist one. Gist two.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail one.\n"
+        f"  {VOICE_DETAIL_MARKER}  \n"
+        "Detail two.\n"
+        f"{VOICE_DETAIL_MARKER}\n"
+        "Detail three."
+    )
+    stream = SpokenReplyStream()
+    spoken = stream.feed(raw) + stream.flush()
+    assert [s.text for s in spoken] == ["Gist one.", "Gist two."]
+    assert all(s.section == "gist" for s in spoken)
+    detail = [s for s in stream.sentences if s.section == "detail"]
+    assert [s.text for s in detail] == ["Detail one.", "Detail two.", "Detail three."]
+    assert all(VOICE_DETAIL_MARKER not in s.text for s in stream.sentences)
+    assert stream.detail_continuation_offset == raw.index("Detail one.")
+
+
 def test_reply_with_only_a_fenced_marker_is_markerless() -> None:
     raw = (
         "Before.\n"

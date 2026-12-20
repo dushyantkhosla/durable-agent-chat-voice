@@ -270,6 +270,125 @@ async def test_split_marker_across_session_deltas_never_reaches_tts(base_setting
         await close_session(session, transport, task)
 
 
+async def test_trailing_partial_marker_split_across_deltas_is_dropped_at_run_end(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        parts = ["All done here.\n[[voice-", "det"]
+        raw = "".join(parts)
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        for part in parts:
+            bridge.push(TextDelta(run_key="run-1", delta=part, generation="gen-1"))
+            await asyncio.sleep(0.01)
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 1,
+            label="markerless gist spoken",
+        )
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["All done here."]
+        assert not any("[[" in call or "voice-" in call for call in tts.calls)
+        assert session.continuation_point is None
+        frame = transport.json_frames("reply_sentences")[-1]
+        assert frame["complete"] is True
+        assert [s["section"] for s in frame["sentences"]] == ["gist"]
+        assert session.answers["run-1"].raw_text == raw
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_split_full_marker_at_run_end_marks_empty_detail_without_point(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        parts = ["Gist here.\n[[voice-", "detail]]"]
+        raw = "".join(parts)
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        for part in parts:
+            bridge.push(TextDelta(run_key="run-1", delta=part, generation="gen-1"))
+            await asyncio.sleep(0.01)
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 1,
+            label="gist spoken",
+        )
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Gist here."]
+        assert session.continuation_point is None
+        frame = transport.json_frames("reply_sentences")[-1]
+        assert frame["complete"] is True
+        assert [s["section"] for s in frame["sentences"]] == ["gist"]
+        assert session.answers["run-1"].raw_text == raw
+    finally:
+        await close_session(session, transport, task)
+
+
+async def test_first_marker_wins_and_later_markers_are_hidden_across_deltas(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        parts = [
+            "Gist one. Gist two.\n",
+            f"{VOICE_DETAIL_MARKER}\n",
+            "Detail one.\n[[voice-",
+            "detail]]\nDetail two.",
+        ]
+        raw = "".join(parts)
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        for part in parts:
+            bridge.push(TextDelta(run_key="run-1", delta=part, generation="gen-1"))
+            await asyncio.sleep(0.01)
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(
+            lambda: bool(transport.json_frames("assistant_final")) and len(tts.calls) >= 2,
+            label="gist spoken",
+        )
+        await asyncio.sleep(0.05)
+        assert tts.calls == ["Gist one.", "Gist two."]
+        assert not any(VOICE_DETAIL_MARKER in call for call in tts.calls)
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Detail one."), section="detail"
+        )
+        frame = transport.json_frames("reply_sentences")[-1]
+        assert frame["complete"] is True
+        assert [(s["id"], s["section"]) for s in frame["sentences"]] == [
+            (0, "gist"),
+            (1, "gist"),
+            (2, "detail"),
+            (3, "detail"),
+        ]
+        assert [raw[s["raw_start"] : s["raw_end"]] for s in frame["sentences"]] == [
+            "Gist one.",
+            "Gist two.",
+            "Detail one.",
+            "Detail two.",
+        ]
+        assert session.answers["run-1"].raw_text == raw
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_markerless_reply_under_ceiling_speaks_all_without_continuation(base_settings: Settings) -> None:
     bridge = ManualBridge()
     session, transport, task, bridge, stt, tts = await start_session(
