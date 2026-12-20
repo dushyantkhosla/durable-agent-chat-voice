@@ -10,6 +10,7 @@
   import { resolveSelectedConversation } from '$lib/conversation-selection';
   import { cn } from '$lib/utils';
   import { VoiceSession } from '$lib/voice/voice-session.svelte';
+  import { buildVoiceAnswerView } from '$lib/voice/reply-display';
   import type { MemoryItem } from '$lib/types';
 
   type WaveMode = 'idle' | 'listening' | 'user' | 'agent' | 'processing' | 'error';
@@ -178,6 +179,13 @@
   });
 
   const failed = $derived(Boolean(bootError) || session.status === 'error' || session.fatalError);
+  const answerView = $derived.by(() => {
+    const answer = session.answer;
+    if (!answer || !answer.text) return null;
+    return buildVoiceAnswerView(answer.text, answer.sentences, answer.activeSentenceId, {
+      streaming: !answer.complete
+    });
+  });
   const canPress = $derived(!failed && !booting && session.connected);
   const userSpeaking = $derived(
     !failed &&
@@ -320,6 +328,33 @@
       {/if}
       {#if sublabel}
         <p class="mt-1 text-xs text-muted-foreground">{sublabel}</p>
+      {/if}
+
+      {#if answerView && answerView.sections.length > 0}
+        <section
+          class="scroll-thin mt-4 max-h-64 w-full overflow-auto rounded-xl border bg-background/70 px-4 py-3 text-left text-sm shadow-sm backdrop-blur"
+          aria-label="Written answer"
+        >
+          {#each answerView.sections as section (section.section)}
+            <div
+              class={cn(
+                'whitespace-pre-wrap leading-relaxed',
+                section.section === 'gist'
+                  ? 'font-medium text-foreground'
+                  : 'mt-2 text-muted-foreground'
+              )}
+            >
+              {#each section.pieces as piece, index (index)}
+                <span
+                  data-sentence-id={piece.sentenceId ?? undefined}
+                  class={cn(
+                    piece.active && 'rounded bg-primary/15 px-0.5 font-medium text-foreground'
+                  )}
+                >{piece.text}</span>
+              {/each}
+            </div>
+          {/each}
+        </section>
       {/if}
 
       <button

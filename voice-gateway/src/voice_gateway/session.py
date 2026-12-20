@@ -78,6 +78,7 @@ class _TTSJob:
     text: str
     kind: Literal["answer", "cue", "greeting", "offer"]
     generation: int
+    sentence_id: int | None = None
 
 
 @dataclass
@@ -144,6 +145,14 @@ class VoiceSession:
         self.resume_playback: WrittenAnswerPlayback | None = None
         self.continuation_playback_active = False
         self._deferred_onset = False
+        # Authoritative Written answer sentence map for the current reply and
+        # the sentence currently sounding (driven by browser playback progress).
+        self.reply_id: str | None = None
+        self.reply_sentences: list[SpokenSentence] = []
+        self._stream_sentence_count = 0
+        self._next_sentence_id = 0
+        self.active_sentence_id: int | None = None
+        self.last_completed_sentence_id: int | None = None
 
         # Audio output epochs and pipeline bookkeeping.
         self.generation = 0
@@ -430,8 +439,12 @@ class VoiceSession:
         )
         if "speak" not in actions:
             return
+        if self.reply_id != event.run_key:
+            self.reply_id = event.run_key
         sentences = self.spoken_reply.feed(event.delta)
         self.answer_text = self.spoken_reply.raw_text
+        if self._collect_reply_sentences():
+            await self._send_reply_sentences(complete=False)
         if self.resume_playback is not None:
             resumed = self.resume_playback.feed_delta(event.delta)
             if resumed:
@@ -447,6 +460,9 @@ class VoiceSession:
 
     async def _flush_chunker_to_tts(self) -> None:
         sentences = self.spoken_reply.flush()
+        self._collect_reply_sentences()
+        if self.reply_id is not None:
+            await self._send_reply_sentences(complete=True)
         if sentences and self.resume_playback is None:
             self._speak_answer_chunks(sentences)
         if self.resume_playback is None:
@@ -454,6 +470,36 @@ class VoiceSession:
         self._reset_chunker()
         if sentences:
             await self._emit_state()
+
+    def _collect_reply_sentences(self) -> bool:
+        """Copy newly segmented sentences from the stream into the reply map."""
+        total = len(self.spoken_reply.sentences)
+        if total <= self._stream_sentence_count:
+            return False
+        new = self.spoken_reply.sentences[self._stream_sentence_count :]
+        self.reply_sentences.extend(new)
+        self._stream_sentence_count = total
+        if new:
+            self._next_sentence_id = max(self._next_sentence_id, max(s.id for s in new) + 1)
+        return True
+
+    async def _send_reply_sentences(self, *, complete: bool) -> None:
+        await self._send_json(
+            {
+                "type": "reply_sentences",
+                "reply_id": self.reply_id or "",
+                "sentences": [
+                    {
+                        "id": sentence.id,
+                        "raw_start": sentence.raw_start,
+                        "raw_end": sentence.raw_end,
+                        "section": sentence.section,
+                    }
+                    for sentence in self.reply_sentences
+                ],
+                "complete": complete,
+            }
+        )
 
     def _sync_detail_continuation(self) -> None:
         offset = self.spoken_reply.detail_continuation_offset
@@ -486,7 +532,7 @@ class VoiceSession:
                         self._enqueue_tts(offer, "offer")
                     continue
                 self.spoken_answer_words += words
-            self._enqueue_tts(chunk.text, "answer")
+            self._enqueue_tts(chunk.text, "answer", sentence_id=chunk.id)
 
     def _continuation_available(self) -> bool:
         return self.continuation_point is not None or self.continuation_playback_active
@@ -494,6 +540,25 @@ class VoiceSession:
     def _finish_continuation_stretch(self) -> None:
         self.resume_playback = None
         self.continuation_playback_active = False
+
+    def _sentence_id_for_resumed_chunk(self, chunk: SpokenSentence) -> int | None:
+        """Map a resumed playback chunk to its stored reply sentence id.
+
+        WrittenAnswerPlayback re-segments the stored Written answer from the
+        continuation point; matching raw spans keeps the voice-screen
+        highlight on the same gateway sentence while resumed text sounds.
+        """
+        for sentence in self.reply_sentences:
+            if (
+                sentence.section == chunk.section
+                and sentence.raw_start == chunk.raw_start
+                and sentence.raw_end == chunk.raw_end
+            ):
+                return sentence.id
+        for sentence in self.reply_sentences:
+            if sentence.raw_start < chunk.raw_end and chunk.raw_start < sentence.raw_end:
+                return sentence.id
+        return None
 
     def _speak_resumed_chunks(
         self, chunks: list[SpokenSentence], *, finished: bool
@@ -527,7 +592,11 @@ class VoiceSession:
                     self._finish_continuation_stretch()
                     return
                 self.spoken_answer_words += words
-                self._enqueue_tts(chunk.text, "answer")
+                self._enqueue_tts(
+                    chunk.text,
+                    "answer",
+                    sentence_id=self._sentence_id_for_resumed_chunk(chunk),
+                )
                 if index + 1 < len(chunks):
                     following = chunks[index + 1]
                     self.continuation_point = ContinuationPoint(
@@ -689,6 +758,8 @@ class VoiceSession:
             generation = frame.get("generation")
             if isinstance(generation, int):
                 await self._on_playback_drained(generation)
+        elif kind == "playback_progress":
+            await self._on_playback_progress(frame)
 
     # -- capture and VAD ---------------------------------------------------
 
@@ -951,12 +1022,22 @@ class VoiceSession:
         return asyncio.get_running_loop().time()
 
     def _reset_chunker(self) -> None:
-        self.spoken_reply = SpokenReplyStream(max_chunk_chars=self.settings.max_chunk_chars)
+        self.spoken_reply = SpokenReplyStream(
+            max_chunk_chars=self.settings.max_chunk_chars,
+            id_start=self._next_sentence_id,
+        )
+        self._stream_sentence_count = 0
 
     def _start_owned_turn(self) -> None:
         self.continuation_point = None
         self._finish_continuation_stretch()
         self.answer_text = ""
+        self.reply_id = None
+        self.reply_sentences = []
+        self._stream_sentence_count = 0
+        self._next_sentence_id = 0
+        self.active_sentence_id = None
+        self.last_completed_sentence_id = None
         self._reset_chunker()
         self.spoken_answer_words = 0
         self.speech_budget_capped = False
@@ -982,6 +1063,8 @@ class VoiceSession:
         self.generation += 1
         new_generation = self.generation
         was_active = self.output_active
+        had_active_sentence = self.active_sentence_id is not None
+        self.active_sentence_id = None
         self.output_active = False
         self.tts_pending = 0
         self.tts_queue.clear()
@@ -991,15 +1074,31 @@ class VoiceSession:
         self._finish_continuation_stretch()
         self._reset_chunker()
         await self._send_json({"type": "stop_audio", "generation": new_generation, "reason": reason})
+        if had_active_sentence:
+            await self._send_json(
+                {"type": "sentence_active", "reply_id": self.reply_id or "", "sentence_id": None}
+            )
         if was_active:
             await self._emit_state()
 
-    def _enqueue_tts(self, text: str, kind: Literal["answer", "cue", "greeting", "offer"]) -> None:
+    def _enqueue_tts(
+        self,
+        text: str,
+        kind: Literal["answer", "cue", "greeting", "offer"],
+        *,
+        sentence_id: int | None = None,
+    ) -> None:
         text = text.strip()
         if not text:
             return
         self._counters.job += 1
-        job = _TTSJob(id=self._counters.job, text=text, kind=kind, generation=self.generation)
+        job = _TTSJob(
+            id=self._counters.job,
+            text=text,
+            kind=kind,
+            generation=self.generation,
+            sentence_id=sentence_id,
+        )
         self.tts_queue.append(job)
         self.tts_pending += 1
         self.browser_drained_generation = None
@@ -1050,7 +1149,9 @@ class VoiceSession:
                     for segment in segment_pcm(pcm, self.tts.sample_rate):
                         if job.generation != self.generation:
                             break
-                        if await self._send_audio_segment(job.generation, job.kind, segment):
+                        if await self._send_audio_segment(
+                            job.generation, job.kind, segment, job.sentence_id
+                        ):
                             sent_any = True
                 if job.generation != self.generation:
                     continue
@@ -1065,7 +1166,13 @@ class VoiceSession:
         except Exception:  # pragma: no cover - defensive loop guard
             log.exception("TTS worker stopped unexpectedly")
 
-    async def _send_audio_segment(self, generation: int, kind: str, pcm: bytes) -> bool:
+    async def _send_audio_segment(
+        self,
+        generation: int,
+        kind: str,
+        pcm: bytes,
+        sentence_id: int | None = None,
+    ) -> bool:
         """Send one PCM segment atomically with respect to stop_audio.
 
         The send lock is shared with _send_json. If a barge-in increments the
@@ -1079,15 +1186,16 @@ class VoiceSession:
             self._counters.segment += 1
             segment_id = self._counters.segment
             try:
-                await self.transport.send_json(
-                    {
-                        "type": "audio_start",
-                        "generation": generation,
-                        "segment_id": segment_id,
-                        "kind": kind,
-                        "sample_rate": self.tts.sample_rate,
-                    }
-                )
+                audio_start: dict[str, Any] = {
+                    "type": "audio_start",
+                    "generation": generation,
+                    "segment_id": segment_id,
+                    "kind": kind,
+                    "sample_rate": self.tts.sample_rate,
+                }
+                if sentence_id is not None:
+                    audio_start["sentence_id"] = sentence_id
+                await self.transport.send_json(audio_start)
                 # ~100 ms per segment already; send in <=20 ms transport chunks.
                 chunk_size = max(640, int(self.tts.sample_rate * 0.02) * 2)
                 for offset in range(0, len(pcm), chunk_size):
@@ -1111,6 +1219,35 @@ class VoiceSession:
             self.browser_drained_generation = None
             self.output_active = True
             return True
+
+    async def _on_playback_progress(self, frame: dict[str, Any]) -> None:
+        generation = frame.get("generation")
+        if not isinstance(generation, int) or generation != self.generation:
+            return
+        sentence_id = frame.get("sentence_id")
+        state = frame.get("state")
+        if not isinstance(sentence_id, int) or not any(
+            sentence.id == sentence_id for sentence in self.reply_sentences
+        ):
+            return
+        if state == "started":
+            await self._set_active_sentence(sentence_id)
+        elif state == "finished":
+            self.last_completed_sentence_id = sentence_id
+            if self.active_sentence_id == sentence_id:
+                await self._set_active_sentence(None)
+
+    async def _set_active_sentence(self, sentence_id: int | None) -> None:
+        if sentence_id == self.active_sentence_id:
+            return
+        self.active_sentence_id = sentence_id
+        await self._send_json(
+            {
+                "type": "sentence_active",
+                "reply_id": self.reply_id or "",
+                "sentence_id": sentence_id,
+            }
+        )
 
     async def _on_playback_drained(self, generation: int) -> None:
         if generation != self.generation:

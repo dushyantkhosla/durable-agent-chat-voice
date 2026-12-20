@@ -2,9 +2,11 @@
 
 This module is the gateway's raw-text pipeline for voice replies. It owns the
 ``[[voice-detail]]`` boundary line, fence-aware marker detection, partial
-marker holds, and the mapping from sanitized sentence chunks back to their
-exact offset in the stored Written answer. The session speaks the returned
-sentence records and keeps the stored remainder silent.
+marker holds, sentence segmentation for the whole Written answer (spoken gist
+and silently stored detail), and the mapping from sanitized sentence chunks
+back to their exact offset in the stored Written answer. The session speaks the
+returned gist sentences and keeps the detail silent while publishing every
+sentence record for the voice screen and later continuation.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ class SpokenSentence:
     raw_start: int
     raw_end: int
     section: Section
+    id: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,12 +96,16 @@ def _mask_hidden_line(line: str) -> str:
 class SpokenReplyStream:
     """Turn raw assistant deltas into speakable gist sentences plus detail state."""
 
-    def __init__(self, *, max_chunk_chars: int = 320) -> None:
+    def __init__(self, *, max_chunk_chars: int = 320, id_start: int = 0) -> None:
         self.max_chunk_chars = max_chunk_chars
         self.raw_text = ""
         self.marker_seen = False
         # Set only when a marker with a non-empty gist precedes real detail.
         self.detail_continuation_offset: int | None = None
+        # Every sentence in the Written answer, gist first then silent detail,
+        # with stable ids for highlight and continuation.
+        self.sentences: list[SpokenSentence] = []
+        self._next_sentence_id = id_start
         self._detail_start: int | None = None
         self._mode: Literal["gist", "fallback_detail", "silent_detail"] = "gist"
         self._section: Section = "gist"
@@ -128,10 +135,8 @@ class SpokenReplyStream:
             return []
         start = len(self.raw_text)
         self.raw_text += delta
-        if self._mode == "silent_detail":
-            self._update_detail_continuation()
-            return []
 
+        spoken: list[SpokenSentence] = []
         forward: list[str] = []
         index = 0
         length = len(delta)
@@ -141,23 +146,21 @@ class SpokenReplyStream:
             if ch == "\n":
                 if self._in_fence is None and self._cand is not None:
                     if _candidate_status(self._cand) == "exact":
-                        keep_going = self._on_marker_line(
+                        self._on_marker_line(
                             detail_start=abs_pos + 1,
                             marker_text=self._cand + "\n",
                             forward=forward,
+                            spoken=spoken,
                         )
                         self._cand = None
                         self._reset_line_fence_state()
                         self._at_line_start = True
-                        if not keep_going:
-                            self._update_detail_continuation()
-                            break
                         index += 1
                         continue
-                    self._forward_text(self._cand + "\n", forward)
+                    self._append_forward(forward, self._cand + "\n")
                     self._cand = None
                 else:
-                    self._forward_text("\n", forward)
+                    self._append_forward(forward, "\n")
                 self._on_newline()
                 self._at_line_start = True
                 index += 1
@@ -173,57 +176,52 @@ class SpokenReplyStream:
                     if _candidate_status(self._cand) == "no":
                         held = self._cand
                         self._cand = None
-                        self._forward_text(held, forward)
+                        self._append_forward(forward, held)
                 else:
                     self._track_fence_char(ch)
-                    self._forward_text(ch, forward)
+                    self._append_forward(forward, ch)
             else:
                 self._track_fence_char(ch)
-                self._forward_text(ch, forward)
+                self._append_forward(forward, ch)
                 self._at_line_start = False
             index += 1
 
-        sentences: list[SpokenSentence] = []
         if forward:
-            sentences.extend(self._feed_chunker("".join(forward)))
+            produced = self._feed_chunker("".join(forward))
+            if self._mode != "silent_detail":
+                spoken.extend(produced)
         if self._mode == "silent_detail":
             self._update_detail_continuation()
-        return sentences
+        return spoken
 
     def flush(self) -> list[SpokenSentence]:
         if self._finished:
             return []
         self._finished = True
+        spoken: list[SpokenSentence] = []
         forward: list[str] = []
-        if self._mode != "silent_detail" and self._cand is not None:
+        if self._cand is not None:
             status = _candidate_status(self._cand)
             if status == "exact":
-                if self._mode == "fallback_detail":
-                    forward.append(_mask_hidden_line(self._cand))
-                else:
-                    self._on_marker_line(
-                        detail_start=len(self.raw_text),
-                        marker_text=self._cand,
-                        forward=forward,
-                    )
+                self._on_marker_line(
+                    detail_start=len(self.raw_text),
+                    marker_text=self._cand,
+                    forward=forward,
+                    spoken=spoken,
+                )
             # A partial marker (or whitespace-only candidate) at end of run is
             # dropped, never spoken.
             self._cand = None
-        sentences: list[SpokenSentence] = []
         if forward:
-            sentences.extend(self._feed_chunker("".join(forward)))
-        sentences.extend(
-            SpokenSentence(
-                chunk.text,
-                self._sink_base + chunk.start,
-                self._sink_base + chunk.end,
-                self._section,
-            )
-            for chunk in self._chunker.flush_spans()
-        )
+            produced = self._feed_chunker("".join(forward))
+            if self._mode != "silent_detail":
+                spoken.extend(produced)
+        produced = self._flush_chunker()
+        if self._mode != "silent_detail":
+            spoken.extend(produced)
         if self._mode == "silent_detail":
             self._update_detail_continuation()
-        return sentences
+        return spoken
 
     # -- marker and section handling --------------------------------------
 
@@ -233,29 +231,38 @@ class SpokenReplyStream:
         detail_start: int,
         marker_text: str,
         forward: list[str],
-    ) -> bool:
-        """Handle a confirmed marker line; return True to keep scanning."""
-        if self._mode == "fallback_detail":
-            # Later marker lines are hidden, not a new boundary. Preserve raw
-            # length so sentence offsets still address the stored answer.
-            forward.append(_mask_hidden_line(marker_text))
-            return True
+        spoken: list[SpokenSentence],
+    ) -> None:
+        """Handle a confirmed marker line outside a fence."""
+        if self._mode == "gist":
+            if self._gist_has_content:
+                # Flush any gist prose queued in this delta before switching the
+                # sink to silent detail.
+                if forward:
+                    spoken.extend(self._feed_chunker("".join(forward)))
+                    forward.clear()
+                self.marker_seen = True
+                self._detail_start = detail_start
+                self._mode = "silent_detail"
+                self._section = "detail"
+                self._sink_base = detail_start
+                self._chunker = SpeechTextChunker(max_chunk_chars=self.max_chunk_chars)
+                return
+            # Marker first / whitespace-only gist: fall back to speaking the
+            # detail as the body under the normal ceiling.
+            self.marker_seen = True
+            self._detail_start = detail_start
+            forward.clear()
+            self._mode = "fallback_detail"
+            self._section = "detail"
+            self._sink_base = detail_start
+            self._chunker = SpeechTextChunker(max_chunk_chars=self.max_chunk_chars)
+            self._gist_has_content = False
+            return
 
-        self.marker_seen = True
-        self._detail_start = detail_start
-        if self._gist_has_content:
-            self._mode = "silent_detail"
-            return False
-
-        # Marker first / whitespace-only gist: fall back to speaking the detail
-        # as the body under the normal ceiling.
-        forward.clear()
-        self._chunker = SpeechTextChunker(max_chunk_chars=self.max_chunk_chars)
-        self._sink_base = detail_start
-        self._section = "detail"
-        self._mode = "fallback_detail"
-        self._gist_has_content = False
-        return True
+        # Later marker lines are hidden, not a new boundary. Preserve raw length
+        # so sentence offsets still address the stored Written answer.
+        forward.append(_mask_hidden_line(marker_text))
 
     def _update_detail_continuation(self) -> None:
         if self._detail_start is None or self.detail_continuation_offset is not None:
@@ -267,19 +274,25 @@ class SpokenReplyStream:
 
     # -- chunker bridge ----------------------------------------------------
 
-    def _feed_chunker(self, text: str) -> list[SpokenSentence]:
-        chunks: list[SpokenChunk] = self._chunker.feed_spans(text)
-        return [
-            SpokenSentence(
-                chunk.text,
-                self._sink_base + chunk.start,
-                self._sink_base + chunk.end,
-                self._section,
-            )
-            for chunk in chunks
-        ]
+    def _record_chunk(self, chunk: SpokenChunk) -> SpokenSentence:
+        sentence = SpokenSentence(
+            text=chunk.text,
+            raw_start=self._sink_base + chunk.start,
+            raw_end=self._sink_base + chunk.end,
+            section=self._section,
+            id=self._next_sentence_id,
+        )
+        self._next_sentence_id += 1
+        self.sentences.append(sentence)
+        return sentence
 
-    def _forward_text(self, text: str, forward: list[str]) -> None:
+    def _feed_chunker(self, text: str) -> list[SpokenSentence]:
+        return [self._record_chunk(chunk) for chunk in self._chunker.feed_spans(text)]
+
+    def _flush_chunker(self) -> list[SpokenSentence]:
+        return [self._record_chunk(chunk) for chunk in self._chunker.flush_spans()]
+
+    def _append_forward(self, forward: list[str], text: str) -> None:
         if not text:
             return
         forward.append(text)

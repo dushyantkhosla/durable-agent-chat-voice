@@ -166,4 +166,17 @@ describe('voice contract: browser wire frames', () => {
       assert.ok(allowed.has(type), `browser handles unknown frame type: ${type}`);
     }
   });
+
+  it('wires live reply text, sentence spans, playback highlight and progress', () => {
+    const source = readFileSync(
+      new URL('../src/lib/voice/voice-session.svelte.ts', import.meta.url),
+      'utf8'
+    );
+    for (const type of ['assistant_delta', 'reply_sentences', 'sentence_active']) {
+      assert.ok(source.includes(`case '${type}':`), `voice session does not handle ${type}`);
+    }
+    assert.match(source, /sendJson\(\{\s*type:\s*'playback_progress'/);
+    const page = readFileSync(new URL('../src/routes/voice/+page.svelte', import.meta.url), 'utf8');
+    assert.ok(page.includes('buildVoiceAnswerView'));
+  });
 });

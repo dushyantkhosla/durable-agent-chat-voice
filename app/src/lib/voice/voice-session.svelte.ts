@@ -20,10 +20,28 @@ export type VoiceStatus =
 
 export type CaptureMode = 'ptt' | 'hands-free';
 
+export type VoiceSentenceSection = 'gist' | 'detail';
+
+export type VoiceSentenceSpan = {
+  id: number;
+  raw_start: number;
+  raw_end: number;
+  section: VoiceSentenceSection;
+};
+
+export type VoiceAnswer = {
+  replyId: string;
+  text: string;
+  sentences: VoiceSentenceSpan[];
+  activeSentenceId: number | null;
+  complete: boolean;
+};
+
 type PlaybackSegment = {
   generation: number;
   segment_id: number;
   sample_rate: number;
+  sentence_id: number | null;
   chunks: ArrayBuffer[];
 };
 
@@ -50,6 +68,7 @@ export class VoiceSession {
   completedTurns = $state(0);
   greetingText = $state('');
   emptyConversation = $state(true);
+  answer = $state<VoiceAnswer | null>(null);
 
   private autoStart = true;
   private destroyed = false;
@@ -82,6 +101,9 @@ export class VoiceSession {
   private openSegment: PlaybackSegment | null = null;
   private epoch = 0;
   private rafId: number | null = null;
+  private sentenceSourceCounts = new Map<number, number>();
+  private sentenceStarted = new Set<number>();
+  private sourceTimers = new Map<AudioBufferSourceNode, number>();
 
   constructor(options: { autoStart?: boolean } = {}) {
     this.autoStart = options.autoStart ?? true;
@@ -100,6 +122,7 @@ export class VoiceSession {
     this.errorMessage = '';
     this.fatalError = false;
     this.greetingText = '';
+    this.answer = null;
     this.startMeterLoop();
     this.openSocket(conversationId, false);
   }
@@ -305,9 +328,17 @@ export class VoiceSession {
         if (Array.isArray(frame.messages)) {
           this.emptyConversation = frame.messages.length === 0;
         }
+        this.hydrateAnswer(frame.messages, frame.partial_text);
         if (frame.speaking) this.status = 'speaking';
         else if (frame.active) this.status = frame.phase === 'working' ? 'working' : 'thinking';
         else this.status = 'idle';
+        break;
+      case 'transcript':
+        if (this.fatalError) break;
+        if (Array.isArray(frame.messages)) {
+          this.emptyConversation = frame.messages.length === 0;
+          this.hydrateAnswer(frame.messages, frame.partial_text);
+        }
         break;
       case 'state': {
         if (this.fatalError) break;
@@ -333,12 +364,100 @@ export class VoiceSession {
           this.voiceTurnPending = true;
         }
         break;
-      case 'assistant_final':
+      case 'assistant_delta': {
+        if (typeof frame.delta !== 'string' || !frame.delta) break;
+        const replyId =
+          typeof frame.run_key === 'string' && frame.run_key
+            ? frame.run_key
+            : (this.answer?.replyId ?? 'live');
+        if (!this.answer || this.answer.replyId !== replyId) {
+          this.answer = {
+            replyId,
+            text: frame.delta,
+            sentences: [],
+            activeSentenceId: null,
+            complete: false
+          };
+        } else {
+          this.answer = {
+            ...this.answer,
+            text: this.answer.text + frame.delta,
+            complete: false
+          };
+        }
+        break;
+      }
+      case 'assistant_final': {
         if (this.voiceTurnPending) {
           this.voiceTurnPending = false;
           this.completedTurns += 1;
         }
+        const replyId =
+          typeof frame.run_key === 'string' ? frame.run_key : (this.answer?.replyId ?? '');
+        if (this.answer && this.answer.replyId === replyId) {
+          const text =
+            typeof frame.text === 'string' && frame.text ? frame.text : this.answer.text;
+          this.answer = { ...this.answer, text, complete: true };
+        }
         break;
+      }
+      case 'reply_sentences': {
+        const sentences: VoiceSentenceSpan[] = [];
+        if (Array.isArray(frame.sentences)) {
+          for (const item of frame.sentences) {
+            if (!item || typeof item !== 'object') continue;
+            const raw = item as Record<string, unknown>;
+            const id = Number(raw.id);
+            const rawStart = Number(raw.raw_start);
+            const rawEnd = Number(raw.raw_end);
+            const section =
+              raw.section === 'detail' ? 'detail' : raw.section === 'gist' ? 'gist' : null;
+            if (
+              !Number.isInteger(id) ||
+              !Number.isInteger(rawStart) ||
+              !Number.isInteger(rawEnd) ||
+              !section
+            ) {
+              continue;
+            }
+            sentences.push({ id, raw_start: rawStart, raw_end: rawEnd, section });
+          }
+        }
+        const replyId = typeof frame.reply_id === 'string' ? frame.reply_id : '';
+        const complete = frame.complete === true;
+        if (!this.answer) {
+          this.answer = {
+            replyId: replyId || 'live',
+            text: '',
+            sentences,
+            activeSentenceId: null,
+            complete
+          };
+        } else if (replyId && this.answer.replyId !== replyId) {
+          this.answer =
+            this.answer.replyId === 'stored' || this.answer.text === ''
+              ? { ...this.answer, replyId, sentences, activeSentenceId: null, complete }
+              : { replyId, text: '', sentences, activeSentenceId: null, complete };
+        } else {
+          this.answer = {
+            ...this.answer,
+            sentences,
+            complete: this.answer.complete || complete
+          };
+        }
+        break;
+      }
+      case 'sentence_active': {
+        const sentenceId =
+          typeof frame.sentence_id === 'number' && Number.isInteger(frame.sentence_id)
+            ? frame.sentence_id
+            : null;
+        const replyId = typeof frame.reply_id === 'string' ? frame.reply_id : '';
+        if (this.answer && (!replyId || this.answer.replyId === replyId)) {
+          this.answer = { ...this.answer, activeSentenceId: sentenceId };
+        }
+        break;
+      }
       case 'audio_start':
         this.playbackOnStart(frame);
         break;
@@ -347,6 +466,9 @@ export class VoiceSession {
         break;
       case 'stop_audio':
         this.playbackOnStop(frame);
+        if (this.answer && this.answer.activeSentenceId !== null) {
+          this.answer = { ...this.answer, activeSentenceId: null };
+        }
         if (this.listening) this.status = 'listening';
         else if (this.status === 'speaking') this.status = 'idle';
         break;
@@ -401,6 +523,39 @@ export class VoiceSession {
       this.errorMessage = '';
     }
     return sent;
+  }
+
+  private hydrateAnswer(messages: unknown, partial: unknown): void {
+    if (this.answer) return;
+    if (Array.isArray(messages)) {
+      for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index] as { role?: unknown; text?: unknown } | null;
+        if (
+          message &&
+          message.role === 'assistant' &&
+          typeof message.text === 'string' &&
+          message.text
+        ) {
+          this.answer = {
+            replyId: 'stored',
+            text: message.text,
+            sentences: [],
+            activeSentenceId: null,
+            complete: true
+          };
+          return;
+        }
+      }
+    }
+    if (typeof partial === 'string' && partial) {
+      this.answer = {
+        replyId: 'live',
+        text: partial,
+        sentences: [],
+        activeSentenceId: null,
+        complete: false
+      };
+    }
   }
 
   private setFatalError(message: string): void {
@@ -747,7 +902,15 @@ export class VoiceSession {
     this.agentLevel = 0;
   }
 
+  private clearSentenceProgress(): void {
+    for (const timer of this.sourceTimers.values()) window.clearTimeout(timer);
+    this.sourceTimers.clear();
+    this.sentenceSourceCounts.clear();
+    this.sentenceStarted.clear();
+  }
+
   private stopSources(): void {
+    this.clearSentenceProgress();
     for (const source of this.playbackSources) {
       try {
         source.stop();
@@ -769,6 +932,9 @@ export class VoiceSession {
     this.agentSpeaking = false;
     this.agentLevel = 0;
     this.greetingText = '';
+    if (this.answer && this.answer.activeSentenceId !== null) {
+      this.answer = { ...this.answer, activeSentenceId: null };
+    }
     if (this.playbackCtx) this.nextStartTime = this.playbackCtx.currentTime;
   }
 
@@ -776,10 +942,13 @@ export class VoiceSession {
     const generation = Number(frame.generation ?? 0);
     if (generation < this.epoch) return;
     this.ensurePlaybackCtx();
+    const sentenceId = frame.sentence_id;
     this.openSegment = {
       generation,
       segment_id: Number(frame.segment_id ?? 0),
       sample_rate: Number(frame.sample_rate ?? 24000),
+      sentence_id:
+        typeof sentenceId === 'number' && Number.isInteger(sentenceId) ? sentenceId : null,
       chunks: []
     };
   }
@@ -828,7 +997,47 @@ export class VoiceSession {
     this.nextStartTime = startAt + buffer.duration;
     this.playbackSources.add(source);
     this.agentSpeaking = true;
+    const sentenceId = segment.sentence_id;
+    if (sentenceId !== null) {
+      this.sentenceSourceCounts.set(sentenceId, (this.sentenceSourceCounts.get(sentenceId) ?? 0) + 1);
+      const delayMs = Math.max(0, Math.round((startAt - ctx.currentTime) * 1000));
+      const timer = window.setTimeout(() => {
+        this.sourceTimers.delete(source);
+        if (segment.generation < this.epoch) return;
+        if (!this.playbackSources.has(source)) return;
+        if (this.sentenceStarted.has(sentenceId)) return;
+        this.sentenceStarted.add(sentenceId);
+        this.sendJson({
+          type: 'playback_progress',
+          generation: segment.generation,
+          sentence_id: sentenceId,
+          state: 'started'
+        });
+      }, delayMs);
+      this.sourceTimers.set(source, timer);
+    }
     source.onended = () => {
+      const pendingTimer = this.sourceTimers.get(source);
+      if (pendingTimer !== undefined) {
+        window.clearTimeout(pendingTimer);
+        this.sourceTimers.delete(source);
+      }
+      if (sentenceId !== null) {
+        const remaining = (this.sentenceSourceCounts.get(sentenceId) ?? 0) - 1;
+        if (remaining > 0) {
+          this.sentenceSourceCounts.set(sentenceId, remaining);
+        } else {
+          this.sentenceSourceCounts.delete(sentenceId);
+          if (this.sentenceStarted.delete(sentenceId)) {
+            this.sendJson({
+              type: 'playback_progress',
+              generation: segment.generation,
+              sentence_id: sentenceId,
+              state: 'finished'
+            });
+          }
+        }
+      }
       this.playbackSources.delete(source);
       try {
         source.disconnect();
