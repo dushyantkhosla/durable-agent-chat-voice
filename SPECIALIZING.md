@@ -143,8 +143,9 @@ The Compose mount below makes the file read-only at `/workspace/inputs/base-cv.y
 and RenderCV. It does not add `gh`, `wrangler`, cloud CLIs, or host Docker access.
 
 ```bash
-# 1. Build the base image (tagged agent-blueprint:base by docker-compose.yml)
-docker compose build
+# 1. Build only the base agent image (tagged agent-blueprint:base by the root
+#    docker-compose.yml; building the whole file also builds web/voice-gateway)
+docker compose build agent
 
 # 2. Build the domain child image
 docker build -f Dockerfile.specialized.example -t agent-blueprint:career .
@@ -214,7 +215,10 @@ docker compose -f docker-compose.specialized.yml logs -f agent
 ```
 
 The base blueprint's `workspace/skills` and `workspace/artifacts` are replaced by the specialized
-mounts; core code and the Pi Durable harness are unchanged.
+mounts; core code and the Pi Durable harness are unchanged. This example stack is agent-only by
+design (direct `:${PORT}` publish, no Caddy front door, no voice-gateway service) — for the full
+integrated stack including Voice, use the root `docker-compose.yml` and swap its image/build
+instead of copying this file.
 
 ---
 

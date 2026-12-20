@@ -1,6 +1,7 @@
 # Voice replies: spoken gist + written answer
 
-Status: agreed design, not yet implemented.
+Status: implemented (#21–#26, merged to `main` 2026-12-20). Real-model smoke
+report: `docs/reports/issue-26-voice-spoken-gists-smoke.md`.
 Terms used here are defined in `GLOSSARY.md`: **Spoken gist**,
 **Written answer**, **Continuation point**, **Speech ownership**,
 **Voice contract**.

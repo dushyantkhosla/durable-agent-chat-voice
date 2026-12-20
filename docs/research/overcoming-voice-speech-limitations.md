@@ -1,5 +1,10 @@
 # Overcoming the limits of spoken replies — product findings
 
+> **Historical research (pre-implementation).** Findings below informed the implemented
+> design in `docs/specs/voice-spoken-gists.md` (Spoken gist + `[[voice-detail]]` marker +
+> Written answer detail, Continuation point resume); see also
+> `docs/adr/0001-spoken-gist-dual-track.md`.
+
 **Question:** Voice mode currently depends on the model keeping replies short, a cleanup
 step deleting code/paths/links, and a hard word cutoff. How do mature voice products
 avoid unusable spoken answers (filenames, code, tables, runaway detail read aloud)?

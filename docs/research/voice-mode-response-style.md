@@ -1,5 +1,11 @@
 # Voice-mode response style and continuation offers
 
+> **Historical research (pre-implementation).** The implemented design supersedes the
+> “1–3 short sentences” consensus discussed below: replies are now a Spoken gist plus a
+> hidden `[[voice-detail]]` marker plus the full Written answer detail, with continuation
+> resuming the stored text. See `docs/specs/voice-spoken-gists.md` and
+> `docs/adr/0001-spoken-gist-dual-track.md`.
+
 Research for the Pi Durable **Voice mode** (`/voice` + `voice-gateway/`) where voice and text share one
 conversation transcript.
 

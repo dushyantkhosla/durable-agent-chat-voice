@@ -149,10 +149,10 @@ curl -fsS http://127.0.0.1:3000/api/health | jq
 # Gateway health from inside the shared network:
 docker exec agent-web wget -qO- http://voice-gateway:8000/api/health | jq
 
-cd voice-gateway
+# From the repository root (integrated stack is the root compose project):
 docker compose ps
 docker compose restart voice-gateway
-docker compose down          # stop voice backend; PWA/text stays on 3000
+docker compose stop voice-gateway   # stop voice backend; PWA/text stays on 3000
 ```
 
 If the voice backend is stopped, the PWA still works for text and the voice control reports that voice is
@@ -160,7 +160,8 @@ unavailable; start the gateway again and toggle Voice off/on to reconnect.
 
 Pi Durable started from this repository's root Compose file joins `agent-net` automatically and keeps that
 attachment across restarts and recreations. If you are connecting a separately managed Pi Durable container
-with a different name, set `PI_DURABLE_URL=http://<name>:3000` in `voice-gateway/.env` and attach it once with
+with a different name, set `PI_DURABLE_URL=http://<name>:3000` in the root `.env` (or `voice-gateway/.env`
+when standalone) and attach it once with
 `docker network connect agent-net <name>` (and reconnect it after recreating that external container).
 
 ### Docker mock loop
@@ -191,15 +192,16 @@ listens on TCP, so the Compose file includes a tiny optional `socat` sidecar tha
 volume:
 
 ```bash
-cd voice-gateway
-# .env: set PWA_AUTH_TOKEN and keep PI_DURABLE_URL for the sidecar's upstream.
+# Integrated stack (root compose; root .env carries PWA_AUTH_TOKEN etc.):
 PI_DURABLE_SOCKET=/run/pi-durable/pi.sock docker compose --profile socket up -d
-docker compose ps                         # voice-gateway + voice-gateway-pi-socket
+docker compose ps                         # includes voice-gateway-pi-socket
+# Standalone equivalent: same command in this directory with this compose.yaml.
 ```
 
 The gateway then uses `/run/pi-durable/pi.sock`; no request uses TCP between the gateway and Pi Durable.
-`socat` forwards to `agent-blueprint:3000` on `agent-net`. Nothing in Pi Durable is modified. For a
-different container name, adjust the proxy's `TCP:` target in `compose.yaml`.
+`socat` forwards to the agent service (`agent:3000` in the root compose, `agent-blueprint:3000` in the
+standalone file) on `agent-net`. Nothing in Pi Durable is modified. For a different container name,
+adjust the proxy's `TCP:` target in the relevant compose file.
 
 To use an existing socket server instead of the sidecar, mount it at the configured path and leave the
 profile off.
@@ -386,7 +388,7 @@ The full wire contract, with JSON examples, is documented at the top of
 voice-gateway/
 ├── pyproject.toml / uv.lock       # uv-managed Python project and locked dependencies
 ├── Dockerfile                     # CPU ONNX runtime image, non-root gateway user
-├── compose.yaml                   # internal gateway + optional socat UDS profile, external agent-net
+├── compose.yaml                   # standalone/mock only: internal gateway + optional socat UDS profile, external agent-net (integrated prod/dev use the root compose)
 ├── compose.standalone.yaml        # dev-only override publishing the standalone UI on loopback :8000
 ├── .env.example
 ├── src/voice_gateway/
@@ -399,6 +401,7 @@ voice-gateway/
 │   ├── pi_bridge.py               # REST/SSE/UDS client and incremental ConversationView reducer
 │   ├── mock_agent.py              # deterministic standalone bridge + automatic mock memory
 │   ├── speech_ownership.py        # single speech-ownership controller (events in/actions out)
+│   ├── spoken_reply.py            # Spoken gist / Written answer parsing, sentence spans, Continuation point, resume playback
 │   ├── session.py                 # VoiceSession I/O adapter for controller actions
 │   ├── server.py                  # FastAPI app, WebSocket endpoint, CLI
 │   └── downloads.py               # atomic cached model downloads
@@ -413,6 +416,8 @@ voice-gateway/
     ├── test_bridge_transport.py   # real HTTP + Unix-socket protocol tests
     ├── test_speech_ownership.py   # controller sequence-replay tests (no asyncio)
     ├── test_session.py            # full session with fake engines
+    ├── test_spoken_reply.py       # gist/detail parsing, spans, continuation/resume
+    ├── test_voice_contract.py     # pins wire frames/marker against contracts/voice-contract.json
     └── test_server.py             # FastAPI/TestClient WebSocket tests
 ```
 
@@ -420,7 +425,7 @@ Integrated front-end files live in the parent repo, not in this directory:
 
 ```text
 ../Caddyfile                                      # :3000 -> agent, /voice WS upgrade -> voice-gateway:8000
-../docker-compose.yml                             # web (Caddy) + internal agent on agent-net
+../docker-compose.yml                             # web (Caddy) + agent + voice-gateway on managed agent-net (integrated stack)
 ../app/src/routes/voice/+page.svelte              # minimal Voice screen (waveform + memory dialog)
 ../app/src/lib/voice/voice-session.svelte.ts      # capture/playback/WebSocket session for the Voice screen
 ../app/src/lib/components/VoiceWaveform.svelte    # animation driven by mic/TTS audio levels
@@ -509,7 +514,7 @@ same-origin through Caddy (`/voice` → `voice-gateway:8000`); no page or consol
 
 | Symptom | Check |
 |---|---|
-| `401` / agent unauthorized | `PWA_AUTH_TOKEN` must equal Pi Durable's `PWA_AUTH_TOKEN` (legacy alias `PI_DURABLE_TOKEN` is still accepted when unset). Compose's `.env` is `voice-gateway/.env`, not the root `.env`. |
+| `401` / agent unauthorized | `PWA_AUTH_TOKEN` must equal Pi Durable's `PWA_AUTH_TOKEN` (legacy alias `PI_DURABLE_TOKEN` is still accepted when unset). In the integrated root compose the gateway reads the single root `.env`; only the standalone compose in this directory reads `voice-gateway/.env` — check you're editing the file your stack actually uses. |
 | Compose: network `agent-net` not found | Only affects the standalone gateway compose (external network): `docker network create agent-net`. The integrated root compose manages `agent-net` itself. For a separately managed Pi Durable container, attach it once with `docker network connect`. |
 | Compose: host `agent-blueprint` not found | Start Pi Durable from the repository root Compose file, or set `PI_DURABLE_URL=http://<container-name>:3000` for an external container. |
 | Voice control says unavailable / `conversation_in_use` | Make sure `voice-gateway` is running in `voice-gateway/`; close any other voice-enabled tab for that conversation, wait for cleanup, then toggle Voice off/on. Text still works while voice is unavailable. |
