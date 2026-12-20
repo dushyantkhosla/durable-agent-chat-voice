@@ -184,18 +184,32 @@
   }
 
   const failed = $derived(Boolean(bootError) || session.status === 'error' || session.fatalError);
-  const answerViews = $derived(
-    session.answers
-      .map((answer) => ({
-        replyId: answer.replyId,
-        view: answer.text
-          ? buildVoiceAnswerView(answer.text, answer.sentences, answer.activeSentenceId, {
-              streaming: !answer.complete
-            })
-          : null
-      }))
-      .filter((item) => item.view !== null && item.view.sections.length > 0)
-  );
+  // Only the current message is shown on /voice; full history lives on /chat.
+  const latestAnswer = $derived.by(() => {
+    for (let i = session.answers.length - 1; i >= 0; i--) {
+      const answer = session.answers[i];
+      if (!answer?.text) continue;
+      const view = buildVoiceAnswerView(answer.text, answer.sentences, answer.activeSentenceId, {
+        streaming: !answer.complete
+      });
+      if (view.sections.length > 0) return { replyId: answer.replyId, view };
+    }
+    return null;
+  });
+  let answerEl = $state<HTMLElement | null>(null);
+  let seenAnswerReplyId = '';
+  $effect(() => {
+    const el = answerEl;
+    const current = latestAnswer;
+    if (!el || !current) return;
+    if (seenAnswerReplyId !== current.replyId) {
+      seenAnswerReplyId = current.replyId;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  });
   const canPress = $derived(!failed && !booting && session.connected);
   const userSpeaking = $derived(
     !failed &&
@@ -303,7 +317,7 @@
   <title>Voice · Blueprint</title>
 </svelte:head>
 
-<div class="relative flex min-h-dvh flex-col overflow-hidden bg-background">
+<div class="relative flex h-dvh flex-col overflow-hidden bg-background">
   <div
     class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,_hsl(var(--muted))_0%,_transparent_65%)] opacity-60"
     aria-hidden="true"
@@ -326,8 +340,9 @@
     </div>
   </header>
 
-  <main class="relative z-10 flex flex-1 flex-col items-center justify-center px-5 pb-8 sm:px-8">
-    <div class="flex w-full max-w-xl flex-col items-center text-center">
+  <main class="relative z-10 flex min-h-0 flex-1 flex-col items-center px-5 pb-6 sm:px-8">
+    <!-- Controls stay pinned at the top; only the answer below scrolls. -->
+    <div class="flex w-full max-w-xl shrink-0 flex-col items-center text-center">
       <VoiceWaveform mode={waveMode} {energy} />
 
       <h1 class="mt-1 text-lg font-semibold tracking-tight sm:text-xl" aria-live="polite">{caption}</h1>
@@ -339,49 +354,6 @@
       {#if sublabel}
         <p class="mt-1 text-xs text-muted-foreground">{sublabel}</p>
       {/if}
-
-      {#each answerViews as item (item.replyId)}
-        {#if item.view}
-          <section
-            class="scroll-thin mt-4 max-h-64 w-full overflow-auto rounded-xl border bg-background/70 px-4 py-3 text-left text-sm shadow-sm backdrop-blur"
-            aria-label="Written answer"
-          >
-            {#each item.view.sections as section (section.section)}
-              <div
-                class={cn(
-                  'whitespace-pre-wrap leading-relaxed',
-                  section.section === 'gist'
-                    ? 'font-medium text-foreground'
-                    : 'mt-2 text-muted-foreground'
-                )}
-              >
-                {#each section.pieces as piece, index (index)}
-                  {#if piece.sentenceId !== null}
-                    <span
-                      role="button"
-                      tabindex="0"
-                      data-sentence-id={piece.sentenceId}
-                      class={cn(
-                        'cursor-pointer rounded hover:bg-muted/60',
-                        piece.active && 'bg-primary/15 px-0.5 font-medium text-foreground'
-                      )}
-                      onclick={() => tapPiece(item.replyId, piece.sentenceId)}
-                      onkeydown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          tapPiece(item.replyId, piece.sentenceId);
-                        }
-                      }}
-                    >{piece.text}</span>
-                  {:else}
-                    <span>{piece.text}</span>
-                  {/if}
-                {/each}
-              </div>
-            {/each}
-          </section>
-        {/if}
-      {/each}
 
       {#if session.continuationAvailable || agentSpeaking}
         <div class="mt-3 flex items-center justify-center gap-2">
@@ -402,7 +374,7 @@
         type="button"
         data-talk-button
         class={cn(
-          'mt-6 inline-flex min-h-14 min-w-48 touch-none select-none items-center justify-center gap-2 rounded-full px-8 py-2.5 text-sm font-medium shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+          'mt-4 inline-flex min-h-14 min-w-48 touch-none select-none items-center justify-center gap-2 rounded-full px-8 py-2.5 text-sm font-medium shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
           holding
             ? 'scale-[0.98] bg-emerald-500 text-white shadow-emerald-500/25'
             : 'bg-primary text-primary-foreground hover:bg-primary/90'
@@ -478,20 +450,58 @@
           Try again
         </Button>
       {/if}
-    </div>
-  </main>
 
-  <footer class="relative z-10 flex justify-center px-5 pb-8 sm:pb-10">
-    <Button
-      variant="outline"
-      size="lg"
-      class="rounded-full border bg-background/80 px-5 shadow-sm backdrop-blur transition hover:bg-accent"
-      onclick={openMemory}
-    >
-      <Brain class="h-4 w-4" aria-hidden="true" />
-      <span>What I've learnt about you</span>
-    </Button>
-  </footer>
+      <Button
+        variant="outline"
+        size="lg"
+        class="mt-4 rounded-full border bg-background/80 px-5 shadow-sm backdrop-blur transition hover:bg-accent"
+        onclick={openMemory}
+      >
+        <Brain class="h-4 w-4" aria-hidden="true" />
+        <span>What I've learnt about you</span>
+      </Button>
+    </div>
+
+    {#if latestAnswer}
+      <section
+        bind:this={answerEl}
+        class="scroll-thin mt-5 min-h-0 w-full max-w-xl flex-1 overflow-auto rounded-xl border bg-background/70 px-4 py-3 text-left text-sm shadow-sm backdrop-blur"
+        aria-label="Written answer"
+      >
+        {#each latestAnswer.view.sections as section (section.section)}
+          <div
+            class={cn(
+              'whitespace-pre-wrap leading-relaxed',
+              section.section === 'gist' ? 'font-medium text-foreground' : 'mt-2 text-muted-foreground'
+            )}
+          >
+            {#each section.pieces as piece, index (index)}
+              {#if piece.sentenceId !== null}
+                <span
+                  role="button"
+                  tabindex="0"
+                  data-sentence-id={piece.sentenceId}
+                  class={cn(
+                    'cursor-pointer rounded hover:bg-muted/60',
+                    piece.active && 'bg-primary/15 px-0.5 font-medium text-foreground'
+                  )}
+                  onclick={() => tapPiece(latestAnswer.replyId, piece.sentenceId)}
+                  onkeydown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      tapPiece(latestAnswer.replyId, piece.sentenceId);
+                    }
+                  }}>{piece.text}</span
+                >
+              {:else}
+                <span>{piece.text}</span>
+              {/if}
+            {/each}
+          </div>
+        {/each}
+      </section>
+    {/if}
+  </main>
 
   <Dialog
     bind:open={memoryOpen}
