@@ -532,13 +532,13 @@ class VoiceSession:
                     sentences[index + 1] if index + 1 < len(sentences) else None,
                     True,
                 )
-        if self.continuation_point is not None:
-            return None, False
         if self._stretch_start_sentence_id is not None:
             for sentence in sentences:
                 if sentence.id >= self._stretch_start_sentence_id:
                     return sentence, True
             return None, True
+        if self.continuation_point is not None:
+            return None, False
         return None, False
 
     def _pin_point_to_unspoken(self) -> None:

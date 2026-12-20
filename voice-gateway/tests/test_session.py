@@ -1581,6 +1581,56 @@ async def test_pause_during_playback_keeps_point_at_last_completed_and_resume_co
         await close_session(session, transport, task)
 
 
+async def test_pause_before_any_playback_progress_replays_in_flight_gist_sentence(
+    base_settings: Settings,
+) -> None:
+    bridge = ManualBridge()
+    session, transport, task, bridge, stt, tts = await start_session(
+        base_settings, transcripts=["Explain the fix."], bridge=bridge  # type: ignore[arg-type]
+    )
+    try:
+        await speak(transport)
+        await wait_until(lambda: len(bridge.submissions) == 1, label="voice submission")
+        raw = (
+            "Gist one. Gist two.\n"
+            f"{VOICE_DETAIL_MARKER}\n"
+            "Detail one. Detail two."
+        )
+        bridge.push(RunStarted(run_key="run-1", resumed=False))
+        bridge.push(GenerationStarted(run_key="run-1", generation="gen-1"))
+        bridge.push(TextDelta(run_key="run-1", delta=raw, generation="gen-1"))
+        bridge.push(RunEnded(run_key="run-1", final_text=raw))
+        await wait_until(lambda: len(tts.calls) >= 2, label="gist spoken")
+        # The detail marker arrived while the gist was still sounding, so the
+        # stored point sits at the detail start before any playback ack.
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Detail one."), section="detail"
+        )
+        assert session.active_sentence_id is None
+        assert session.last_completed_sentence_id is None
+
+        transport.push({"type": "pause_playback"})
+        await wait_until(lambda: session.playback_paused is True, label="paused")
+        assert session.continuation_point == ContinuationPoint(
+            offset=raw.index("Gist one."), section="gist"
+        )
+
+        transport.push({"type": "continue"})
+        await wait_until(lambda: len(tts.calls) >= 6, label="resumed from in-flight gist")
+        await asyncio.sleep(0.05)
+        assert tts.calls == [
+            "Gist one.",
+            "Gist two.",
+            "Gist one.",
+            "Gist two.",
+            "Detail one.",
+            "Detail two.",
+        ]
+        assert session.continuation_point is None
+    finally:
+        await close_session(session, transport, task)
+
+
 async def test_spoken_stop_phrase_pauses_playback_without_abort_or_model_turn(
     base_settings: Settings,
 ) -> None:
@@ -1605,6 +1655,19 @@ async def test_spoken_stop_phrase_pauses_playback_without_abort_or_model_turn(
         await wait_until(lambda: len(tts.calls) >= 1, label="gist spoken")
         assert session.continuation_point == ContinuationPoint(
             offset=raw.index("First detail"), section="detail"
+        )
+        generation = transport.json_frames("audio_start")[0]["generation"]
+        for state in ("started", "finished"):
+            transport.push(
+                {
+                    "type": "playback_progress",
+                    "generation": generation,
+                    "sentence_id": 0,
+                    "state": state,
+                }
+            )
+        await wait_until(
+            lambda: session.last_completed_sentence_id == 0, label="gist sentence completed"
         )
 
         await speak(transport)
