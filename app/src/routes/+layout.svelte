@@ -1,4 +1,9 @@
 <script lang="ts">
+  import '@fontsource/dm-sans/400.css';
+  import '@fontsource/dm-sans/400-italic.css';
+  import '@fontsource/dm-sans/500.css';
+  import '@fontsource/dm-sans/600.css';
+  import '@fontsource/dm-sans/700.css';
   import '../app.css';
   import { onMount } from 'svelte';
   import type { Snippet } from 'svelte';

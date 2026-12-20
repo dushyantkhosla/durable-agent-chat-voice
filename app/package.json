@@ -16,6 +16,7 @@
     "@earendil-works/pi-codemode": "^1.10.0",
     "@earendil-works/pi-durable": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
+    "@fontsource/dm-sans": "^5.3.1",
     "@lucide/svelte": "^1.92.0",
     "@pydantic/monty": "^1.7.0",
     "bits-ui": "^2.24.1",
