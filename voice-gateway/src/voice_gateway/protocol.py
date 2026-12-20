@@ -28,7 +28,7 @@ Gateway -> client
   {"type":"transcript", "messages":[...]}        full authoritative transcript
   {"type":"run", "active":true, "phase":"thinking"|"working"|"speaking"}
   {"type":"cue", "text":"Working on that..."}
-  {"type":"audio_start", "generation":N, "segment_id":N, "kind":"answer"|"cue"|"greeting"|"offer", "sample_rate":24000, "sentence_id":N}
+  {"type":"audio_start", "generation":N, "segment_id":N, "kind":"answer"|"cue"|"greeting"|"offer"|"error", "sample_rate":24000, "sentence_id":N}
   binary  PCM16LE mono, 24 kHz TTS audio segments
   {"type":"audio_end", "generation":N, "segment_id":N, "final":bool}
   {"type":"stop_audio", "generation":N, "reason":"barge_in"|"text"|"say"|"pause"|"tap"|"shutdown"}
@@ -62,8 +62,19 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import Literal
 
 from .audio_vad import FRAME_BYTES
+
+# Kinds carried by audio_start frames. "error" speaks a run failure notice.
+AudioKind = Literal["answer", "cue", "greeting", "offer", "error"]
+AUDIO_START_KINDS: tuple[AudioKind, ...] = (
+    "answer",
+    "cue",
+    "greeting",
+    "offer",
+    "error",
+)
 
 INPUT_FRAME_SAMPLES = FRAME_BYTES // 2
 OUTPUT_SEGMENT_MS = 100

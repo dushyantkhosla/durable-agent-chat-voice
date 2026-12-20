@@ -6,7 +6,7 @@ import inspect
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 from fastapi.testclient import TestClient
 
@@ -115,6 +115,13 @@ def test_message_cap_matches_gateway_text_and_say_frames() -> None:
 
 def test_voice_detail_marker_matches_contract() -> None:
     assert VOICE_DETAIL_MARKER == CONTRACT["voice_detail_marker"]
+
+
+def test_audio_start_kinds_match_contract() -> None:
+    expected = tuple(CONTRACT["audio_start_kinds"])
+    assert protocol.AUDIO_START_KINDS == expected
+    assert get_args(protocol.AudioKind) == expected
+    assert "error" in expected
 
 
 def test_audio_constants_match_gateway_modules() -> None:

@@ -38,7 +38,7 @@ from .pi_bridge import (
     TextDelta,
 )
 from . import speech_ownership as ownership
-from .protocol import MAX_MESSAGE_CHARS, PcmFramer, segment_pcm
+from .protocol import MAX_MESSAGE_CHARS, AudioKind, PcmFramer, segment_pcm
 from .spoken_reply import (
     ContinuationPoint,
     SpokenReplyStream,
@@ -79,7 +79,7 @@ class SessionTransport(Protocol):
 class _TTSJob:
     id: int
     text: str
-    kind: Literal["answer", "cue", "greeting", "offer", "error"]
+    kind: AudioKind
     generation: int
     sentence_id: int | None = None
 
@@ -1538,7 +1538,7 @@ class VoiceSession:
     def _enqueue_tts(
         self,
         text: str,
-        kind: Literal["answer", "cue", "greeting", "offer", "error"],
+        kind: AudioKind,
         *,
         sentence_id: int | None = None,
     ) -> None:
