@@ -24,6 +24,7 @@ import { memoizeRetryable } from './memoize';
 import { closeHistoryDb, createMemoryTools, MemoryDoc } from './memory';
 import { createPromptAssembly } from './prompt-assembly';
 import { closePythonPool, createPythonTool } from './python';
+import { createWebSearchTool, resolveSearchConfig } from './web-search';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const AGENT_NAME = process.env.AGENT_NAME || 'Assistant';
@@ -119,8 +120,12 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   const bashTool = createBashTool();
   const bashToolWithEnvNote = {
     ...bashTool,
-    description: `${bashTool.description} Environment note: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`python\` tool for Python code and \`codemode\` for JavaScript.`
+    description: `${bashTool.description} Environment notes: this image has no python3/python interpreter (and no pip/uv); never invoke python3 from bash — use the \`python\` tool for Python code and \`codemode\` for JavaScript. Bash does have network access (e.g. curl works). Commands run as the non-root agent user (uid 1000) and /app is root-owned, so expect permission errors outside /workspace. Only /workspace/artifacts, /workspace/bin, /workspace/extensions, and /workspace/skills persist across container recreation; writes elsewhere under /workspace or to /tmp are lost on redeploy — keep durable files in those four directories.`
   };
+
+  // Web search only when a provider key is configured (SEARCH_PROVIDER + key).
+  const searchConfig = resolveSearchConfig();
+  const webSearchTool = createWebSearchTool(searchConfig);
 
   const coreExtension = defineExtension({
     name: 'agent-core',
@@ -134,6 +139,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
       // Read-only file inspection helper marked replay-safe; bash/write/edit stay unsafe.
       { ...createReadTool(), replay: 'safe' as const },
       bashToolWithEnvNote,
+      ...(webSearchTool ? [webSearchTool] : []),
       list_artifacts,
       reload_harness
     ]
@@ -174,7 +180,9 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     process.on(signal, () => void shutdownAndExit(0));
   }
 
-  console.log(`[agent] ${AGENT_NAME} ready — model ${MODEL_PROVIDER}/${modelId}`);
+  console.log(
+    `[agent] ${AGENT_NAME} ready — model ${MODEL_PROVIDER}/${modelId}${searchConfig ? ` · web_search: ${searchConfig.provider}` : ''}`
+  );
   if (loadedExtensions.loaded.length) console.log(`[agent] workspace extensions: ${loadedExtensions.loaded.join(', ')}`);
   console.log(`[agent] open ${process.env.PUBLIC_URL ?? `http://localhost:${process.env.PORT ?? 3000}`}`);
 

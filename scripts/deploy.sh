@@ -270,6 +270,23 @@ if [ ! -f .env ]; then
       fi
     fi
 
+    section "Web search"
+    echo "Powers the agent's web_search tool (skip with none; add the key to .env later):"
+    echo "  1) exa       (free ~2,500 searches/month, no card)"
+    echo "  2) brave     (free ~1,000 searches/month via monthly credit)"
+    echo "  3) none"
+    read -r -p "Search provider number [1]: " choice
+    case "${choice:-1}" in
+      2|brave) SEARCH_PROVIDER_VALUE=brave; SEARCH_KEY_VAR=BRAVE_API_KEY; SEARCH_KEY_LABEL="BRAVE_API_KEY" ;;
+      3|none) SEARCH_PROVIDER_VALUE=none; SEARCH_KEY_VAR=""; SEARCH_KEY_LABEL="" ;;
+      *) SEARCH_PROVIDER_VALUE=exa; SEARCH_KEY_VAR=EXA_API_KEY; SEARCH_KEY_LABEL="EXA_API_KEY" ;;
+    esac
+    set_env SEARCH_PROVIDER "$SEARCH_PROVIDER_VALUE"
+    if [ -n "$SEARCH_KEY_VAR" ]; then
+      prompt_secret SEARCH_KEY_VALUE "${SEARCH_KEY_LABEL} (blank = skip for now)"
+      set_env "$SEARCH_KEY_VAR" "$SEARCH_KEY_VALUE"
+    fi
+
     section "Agent"
     prompt_default AGENT_NAME_VALUE "AGENT_NAME" "Assistant"
     set_env AGENT_NAME "$AGENT_NAME_VALUE"
@@ -320,7 +337,7 @@ if [ ! -f .env ]; then
     esac
 
     echo
-    echo "Wrote .env (provider=${PROVIDER}, model=${MODEL_ID}, voice=${TTS_VOICE_VALUE}, bind=${HOST_BIND_VALUE}:${PORT_VALUE}, containers=${AGENT_CONTAINER_PREFIX}-*)."
+    echo "Wrote .env (provider=${PROVIDER}, model=${MODEL_ID}, search=${SEARCH_PROVIDER_VALUE}, voice=${TTS_VOICE_VALUE}, bind=${HOST_BIND_VALUE}:${PORT_VALUE}, containers=${AGENT_CONTAINER_PREFIX}-*)."
     echo "Re-run with the .env edited by hand any time; AGENT_CONTAINER_PREFIX is refreshed from AGENT_NAME on every deploy."
   else
     echo "No tty for interactive setup: edit .env (set PWA_AUTH_TOKEN + provider key/model), then re-run." >&2
