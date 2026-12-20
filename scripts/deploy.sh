@@ -50,6 +50,24 @@ provider_key_var() {
   esac
 }
 
+approve_env_key() {
+  # approve_env_key KEY_VAR — tell the user the key was found in their
+  # environment and ask before using it directly via compose interpolation.
+  # Returns 0 = approved, 1 = declined. Non-interactive: notice + approve.
+  local key_var="$1" answer
+  echo "${key_var} detected in your environment."
+  if [ -t 0 ]; then
+    read -r -p "Use it directly from the environment (not written to .env)? [Y/n]: " answer
+    case "$answer" in
+      n|N|no|NO) return 1 ;;
+      *) return 0 ;;
+    esac
+  else
+    echo "(non-interactive session: using it directly)"
+    return 0
+  fi
+}
+
 prompt_secret() {
   # prompt_secret VAR "Label" — hidden input, no echo.
   local var="$1" label="$2" answer
@@ -87,11 +105,25 @@ if [ ! -f .env ]; then
     set_env MODEL_PROVIDER "$PROVIDER"
     prompt_default MODEL_ID "MODEL_ID" "$DEFAULT_MODEL"
     set_env MODEL_ID "$MODEL_ID"
-    # Provider key: prefer the host environment (compose interpolation reads
-    # it directly — nothing is written to .env). Only fall back to prompting
-    # for a paste-to-store value when it is not set in the environment.
+    # Provider key: if set in the host environment, tell the user and ask
+    # before using it directly (compose interpolation; nothing written to
+    # .env). Declining falls back to paste-to-store in .env. If not set in
+    # the environment, offer paste-to-store directly.
+    DECLINED_ENV_KEY=""
+    APPROVED_ENV_KEY=""
     if [ -n "${!KEY_VAR:-}" ]; then
-      echo "${KEY_VAR} detected in your environment — compose will read it directly (not written to .env)."
+      if approve_env_key "$KEY_VAR"; then
+        APPROVED_ENV_KEY="$KEY_VAR"
+        echo "Using ${KEY_VAR} from your environment."
+      else
+        prompt_secret API_KEY "Paste ${KEY_VAR} to store in .env instead, or press Enter to skip"
+        if [ -n "$API_KEY" ]; then
+          set_env "$KEY_VAR" "$API_KEY"
+          DECLINED_ENV_KEY="$KEY_VAR"
+        else
+          echo "Skipped — preflight below will ask again / remind you."
+        fi
+      fi
     else
       prompt_secret API_KEY "${KEY_VAR} is not set in your environment. Paste it to store in .env, or press Enter to skip"
       if [ -n "$API_KEY" ]; then
@@ -138,17 +170,39 @@ fi
 PREFLIGHT_PROVIDER=$(grep -E '^MODEL_PROVIDER=' .env | tail -1 | cut -d= -f2-)
 PREFLIGHT_KEY_VAR=$(provider_key_var "$PREFLIGHT_PROVIDER")
 if [ -n "$PREFLIGHT_KEY_VAR" ]; then
-  if [ -n "${!PREFLIGHT_KEY_VAR:-}" ]; then
-    echo "${PREFLIGHT_KEY_VAR} detected in environment — using it directly (not read from .env)."
+  if [ -n "${!PREFLIGHT_KEY_VAR:-}" ] && [ "${DECLINED_ENV_KEY:-}" != "$PREFLIGHT_KEY_VAR" ]; then
+    if [ "${APPROVED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; then
+      echo "Using ${PREFLIGHT_KEY_VAR} from your environment (approved above)."
+    elif approve_env_key "$PREFLIGHT_KEY_VAR"; then
+      echo "Using ${PREFLIGHT_KEY_VAR} from your environment."
+    elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
+      DECLINED_ENV_KEY="$PREFLIGHT_KEY_VAR"
+      echo "Environment use declined — using ${PREFLIGHT_KEY_VAR} from .env instead."
+    else
+      echo "${PREFLIGHT_KEY_VAR} environment use declined and no value stored in .env." >&2
+      echo "Fix either way, then re-run deploy:" >&2
+      echo "  export ${PREFLIGHT_KEY_VAR}=<your key>   # read by compose directly (with your approval), nothing stored" >&2
+      echo "  # or add ${PREFLIGHT_KEY_VAR}=<your key> to .env" >&2
+      exit 1
+    fi
   elif grep -Eq "^${PREFLIGHT_KEY_VAR}=.+" .env; then
-    echo "${PREFLIGHT_KEY_VAR} found in .env."
+    if [ "${DECLINED_ENV_KEY:-}" = "$PREFLIGHT_KEY_VAR" ]; then
+      echo "${PREFLIGHT_KEY_VAR} found in .env (environment value declined, will be unset for compose)."
+    else
+      echo "${PREFLIGHT_KEY_VAR} found in .env."
+    fi
   else
     echo "${PREFLIGHT_KEY_VAR} not found in your environment or .env." >&2
     echo "Fix either way, then re-run deploy:" >&2
-    echo "  export ${PREFLIGHT_KEY_VAR}=<your key>   # read by compose directly, nothing stored" >&2
+    echo "  export ${PREFLIGHT_KEY_VAR}=<your key>   # read by compose directly (with your approval), nothing stored" >&2
     echo "  # or add ${PREFLIGHT_KEY_VAR}=<your key> to .env" >&2
     exit 1
   fi
+fi
+# Declined environment key: unset it so compose interpolation falls through
+# to the .env value instead of silently preferring the environment.
+if [ -n "${DECLINED_ENV_KEY:-}" ]; then
+  unset "$DECLINED_ENV_KEY"
 fi
 
 # External network/volumes (see docker-compose.yml): create if missing.
